@@ -42,6 +42,9 @@ h1, h2, h3 { letter-spacing: -0.022em; }
 .input { width: 100%; min-height: 44px; padding: 0 14px; border-radius: 10px; background: var(--sunk); border: 1px solid transparent; outline: none; font-size: 16px; }
 .input:focus { border-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Composer: no square outline; the rounded card shows keyboard focus via its border (same 1px width, no shift). */
+#composer:focus, #composer:focus-visible { outline: none; }
+.card:has(#composer:focus-visible) { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .logo-dark { display: none; } .dark .logo-dark { display: block; } .dark .logo-light { display: none; }
 /* the mobile-only mark must stay hidden on desktop in dark themes too */
