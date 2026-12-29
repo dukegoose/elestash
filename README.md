@@ -54,7 +54,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
 
 ### Browser extension
-- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. To install it yourself, follow the [manual installation guide](extension/README.md#install-a-build-manually).
+- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. [Download the browser extension](https://github.com/dukegoose/elestash/releases) from GitHub Releases, then follow the [manual installation guide](docs/BROWSER_EXTENSION.md#install).
 - **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
 - **Default tags**: add default tags to every capture, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
 - **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
@@ -241,7 +241,7 @@ sourdough this week
 
 ### Save from your browser
 
-**1.** Install the extension ([manual installation](extension/README.md#install-a-build-manually)).
+**1.** Install the extension ([manual installation](docs/BROWSER_EXTENSION.md#install)).
 **2.** In Elestash, open **Settings → Browser extension** and create a pairing code.
 **3.** Enter your server address and the code in the extension.
 **4.** On any web page, press **Alt+Shift+E**, add an optional note and tags, and click **Stash**.

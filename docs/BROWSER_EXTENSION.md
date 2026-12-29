@@ -2,6 +2,26 @@
 
 Stash the page you are on, selected text, a link or an image to your own Elestash server. It runs only when you ask, and sends data only to your server. Needs an Elestash version with the browser extension API (Settings → Browser extension is present).
 
+## Install
+
+[Download the browser extension](https://github.com/dukegoose/elestash/releases) from GitHub Releases and unzip the ZIP for your browser. You can verify downloads against `SHA256SUMS.txt` on the same release.
+
+**Chrome, Edge, Brave:**
+1. Download `save-to-elestash-chromium-<version>.zip` and unzip it to a folder.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Choose **Load unpacked** and select the unzipped folder containing `manifest.json`.
+
+Stable Chrome does not permanently install arbitrary CRX/ZIP files outside its store.
+
+**Firefox:**
+1. Download `save-to-elestash-firefox-<version>.zip` and unzip it to a folder.
+2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary Add-on**.
+3. Select `manifest.json` from the unzipped Firefox build.
+
+The temporary Firefox add-on is removed when Firefox closes. Standard Firefox only runs signed add-ons permanently. Firefox Developer Edition, Nightly and ESR can keep unsigned add-ons if you set `xpinstall.signatures.required` to `false`. For everyday use install from AMO when listed.
+
+To build the extension yourself, see [extension/README.md](../extension/README.md).
+
 ## Connect
 
 **Pairing code (recommended).**
