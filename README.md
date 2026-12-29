@@ -4,7 +4,7 @@ Elestash is an open-source, self-hosted app for saving and searching notes, link
 
 Self-hosted, local-first searchable capture: notes, checklists, links, photos, voice, video, PDFs, email and Telegram messages in one library you can search by keyword **and by meaning**. Everything (search, embeddings, transcription) runs locally; AI Q&A is optional and off by default.
 
-> The web app is a PWA in `frontend/` (React + Vite + Tailwind), built into the Docker image and served by the backend. The API is documented at `/api/docs`.
+> The web app is a PWA in `frontend/` (React + Vite + Tailwind), built into the Docker image and served by the backend. The interactive API docs at `/api/docs` are off by default; set `ELESTASH_ENABLE_API_DOCS=true` to enable them.
 
 ## Quick start
 

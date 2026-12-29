@@ -1,3 +1,4 @@
+import ipaddress
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request
@@ -18,6 +19,35 @@ class Principal:
 
 def get_state(request: Request) -> AppState:
     return request.app.state.cap
+
+
+def _ip(v: str):
+    try:
+        a = ipaddress.ip_address(v.strip())
+    except ValueError:
+        return None
+    return a.ipv4_mapped or a if a.version == 6 else a
+
+
+def client_ip(request: Request, cfg) -> str:
+    """Real client IP for rate limiting. Forwarded data is honoured only when the direct peer is a trusted proxy."""
+    raw = request.client.host if request.client else "?"
+    peer, nets = _ip(raw), cfg.proxy_networks
+    if peer is None or not any(peer in n for n in nets):
+        return str(peer or raw)
+    if cfg.client_ip_header == "cf-connecting-ip":
+        vals = request.headers.getlist("cf-connecting-ip")
+        return str((len(vals) == 1 and _ip(vals[0])) or peer)
+    safe = peer  # last address we know is a trusted hop
+    parts = [p for line in request.headers.getlist("x-forwarded-for") for p in line.split(",")]
+    for p in reversed(parts):
+        a = _ip(p)
+        if a is None:
+            return str(safe)  # malformed: never trust anything further left
+        if not any(a in n for n in nets):
+            return str(a)
+        safe = a
+    return str(safe)
 
 
 def check_origin(request: Request):

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import security
-from ..deps import Principal, check_origin, get_state, principal, require, session_user
+from ..deps import Principal, check_origin, client_ip, get_state, principal, require, session_user
 from ..service import AppState
 from .users import NAME_RE
 
@@ -58,7 +58,7 @@ def setup(body: Creds, request: Request, resp: Response, state: AppState = Depen
 @router.post("/login")
 def login(body: Creds, request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
-    ip = request.client.host if request.client else "?"
+    ip = client_ip(request, state.settings)
     keys = [f"ip:{ip}", f"user:{body.username.strip().lower()}"]
     if any(state.limiter.blocked(k) for k in keys):
         raise HTTPException(429, "too many failed attempts; try again later")

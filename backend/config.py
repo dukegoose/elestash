@@ -1,7 +1,9 @@
+import ipaddress
 import os
 import secrets
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, DotEnvSettingsSource, EnvSettingsSource, SettingsConfigDict
 
 
@@ -24,8 +26,31 @@ class Settings(BaseSettings):
     embed_model: str = "BAAI/bge-small-en-v1.5"
     disable_link_previews: bool = False
     cookie_secure: bool = False
+    enable_api_docs: bool = False
+    trusted_proxies: str = ""  # comma-separated CIDRs / single IPs; empty = ignore all forwarded headers
+    client_ip_header: str = "x-forwarded-for"  # or "cf-connecting-ip"; only read when the peer is trusted
     # Not part of the documented env surface; lets tests/ops turn off background loops.
     disable_background: bool = False
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_proxies(cls, v: str) -> str:
+        for part in v.split(","):
+            if part.strip():
+                ipaddress.ip_network(part.strip(), strict=False)  # ValueError -> startup failure
+        return v
+
+    @field_validator("client_ip_header")
+    @classmethod
+    def _check_header(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in ("x-forwarded-for", "cf-connecting-ip"):
+            raise ValueError("must be x-forwarded-for or cf-connecting-ip")
+        return v
+
+    @property
+    def proxy_networks(self) -> list:
+        return [ipaddress.ip_network(p.strip(), strict=False) for p in self.trusted_proxies.split(",") if p.strip()]
 
     @property
     def db_path(self) -> Path:

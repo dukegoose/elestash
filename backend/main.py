@@ -68,7 +68,9 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
         state.worker = None
         state.repo.close()
 
-    app = FastAPI(title="Elestash", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    docs = cfg.enable_api_docs or None  # None disables the endpoint
+    app = FastAPI(title="Elestash", version=__version__, lifespan=lifespan, docs_url=docs and "/api/docs", openapi_url=docs and "/api/openapi.json",
+                  redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
     app.add_middleware(SecurityHeaders)
     for m in (health, auth, users, items, tags, reminders, settings, ai):
@@ -89,7 +91,8 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
 def run():
     import uvicorn
     s = Settings()
-    uvicorn.run(create_app(s), host=s.host, port=s.port)
+    # proxy_headers off: uvicorn would rewrite request.client for 127.0.0.1; only ELESTASH_TRUSTED_PROXIES decides trust.
+    uvicorn.run(create_app(s), host=s.host, port=s.port, proxy_headers=False)
 
 
 if __name__ == "__main__":

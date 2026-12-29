@@ -111,6 +111,23 @@ Do not expose port 27246 directly to the internet. Pick one:
 
 Once HTTPS works, edit the stack and set the environment variable `ELESTASH_COOKIE_SECURE` to `true`, then update the stack.
 
+### Telling Elestash who is really connecting (`ELESTASH_TRUSTED_PROXIES`)
+
+Behind a proxy every request appears to come from the proxy, so the login rate limit would count all visitors as one. Set these in the stack's environment variables (all optional):
+
+- `ELESTASH_TRUSTED_PROXIES`: comma-separated IP addresses or CIDR ranges of your reverse proxy, for example `172.20.0.5` or `172.20.0.0/29`. Empty (the default) means forwarded headers are ignored completely. An invalid value stops Elestash at startup. Only requests that arrive directly from one of these addresses are allowed to say who the real visitor is. Trust as little as possible: never `0.0.0.0/0`.
+- `ELESTASH_CLIENT_IP_HEADER`: `x-forwarded-for` (default; Elestash reads it from the right and skips trusted proxies) or `cf-connecting-ip` (Cloudflare's header; read only when you choose it).
+- `ELESTASH_ENABLE_API_DOCS`: `false` (default). Set `true` only if you want the interactive API docs at `/api/docs` and `/api/openapi.json`.
+
+**Cloudflare Tunnel example.** Put `cloudflared` and Elestash on one shared Docker network (add the same user-defined network to both containers, and point the tunnel hostname at `http://elestash:27246`). Then:
+
+1. Find the cloudflared address: `docker inspect cloudflared --format '{{json .NetworkSettings.Networks}}'` and read `IPAddress` for the shared network. To see the subnet and every container on it: `docker network inspect <network-name>`.
+2. Set `ELESTASH_TRUSTED_PROXIES` to that single IP (for example `172.20.0.5`), or to the narrowest subnet that holds only trusted containers. Container IPs can change when recreated; a fixed IP in the network settings, or a small subnet, avoids surprises.
+3. Set `ELESTASH_CLIENT_IP_HEADER=cf-connecting-ip`.
+4. Set `ELESTASH_COOKIE_SECURE=true` (Cloudflare serves HTTPS).
+
+Do not rely on a published port (`27246:27246`) for this: Docker can rewrite the source address of those connections to the bridge gateway (SNAT), so every visitor looks like one proxy address and trusting it would trust everyone on that path. Use the shared network, and do not publish the port to the internet.
+
 **This home instance:** Stephen hosts Elestash on a subdomain of his home domain using his own Cloudflare Tunnel, and sets `ELESTASH_COOKIE_SECURE=true` once HTTPS works. Your address and tunnel will be different.
 
 ## Backups

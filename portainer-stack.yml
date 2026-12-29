@@ -16,6 +16,14 @@ services:
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}
       ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}
       ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}  # true once behind HTTPS
+      ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}  # true exposes /api/docs and /api/openapi.json
+      # Cloudflare Tunnel example: put cloudflared and Elestash on a shared Docker network, then set
+      #   ELESTASH_TRUSTED_PROXIES=<cloudflared container IP, e.g. 172.20.0.5>
+      #   ELESTASH_CLIENT_IP_HEADER=cf-connecting-ip
+      #   ELESTASH_COOKIE_SECURE=true
+      # See docs/PORTAINER.md. Trust only the proxy's own address.
+      ELESTASH_TRUSTED_PROXIES: ${ELESTASH_TRUSTED_PROXIES:-}   # CIDRs/IPs of your reverse proxy; blank = ignore forwarded headers
+      ELESTASH_CLIENT_IP_HEADER: ${ELESTASH_CLIENT_IP_HEADER:-x-forwarded-for}  # or cf-connecting-ip
     volumes:
       # unRaid default. The container runs as user 1000, so this folder must be owned by 1000:1000:
       #   chown -R 1000:1000 /mnt/user/appdata/elestash
