@@ -4,6 +4,10 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Dependency updates
+- Docker and CI now use Python 3.14 and Node 26. Python 3.13 or later remains supported.
+- Updated the GitHub Actions used to build, test, and publish the app and browser extension.
+
 ### Item list refresh and push response limit
 - Fixed: the item list refresh failed once more than 200 items were loaded. It now refetches in pages of up to 200.
 - Web Push responses are no longer read past the size cap; reading stops once the limit is reached.

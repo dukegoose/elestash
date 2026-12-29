@@ -120,7 +120,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **A free port**: the default is `27246`.
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
-- **To develop**: Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22 and ffmpeg.
+- **To develop**: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 26 and ffmpeg.
 
 ### Quick start with the prebuilt image
 

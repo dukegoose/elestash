@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# ---- Stage 1: build the web UI (Node 22) ----
-FROM node:22-slim AS web
+# ---- Stage 1: build the web UI (Node 26) ----
+FROM node:26-slim AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -8,7 +8,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---- Stage 2: runtime ----
-FROM python:3.13-slim
+FROM python:3.14-slim
 LABEL org.opencontainers.image.source="https://github.com/dukegoose/elestash"
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
