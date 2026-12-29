@@ -10,8 +10,8 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-SCHEMA_VERSION = 2
-# v2 = multi-user. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+SCHEMA_VERSION = 3
+# v2 = multi-user. v3 = chat pairing codes. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connector_maps(kind TEXT NOT NULL, external_id TEXT NOT NULL,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, paused INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(kind, external_id));
+CREATE TABLE IF NOT EXISTS pairing_codes(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT UNIQUE NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   parent_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
   title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '',
@@ -130,11 +132,13 @@ class Repo:
         (includes WAL contents), then upgrade in ONE transaction. Re-running is a no-op."""
         with self.lock:
             c = self.conn
-            if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+            ver = c.execute("PRAGMA user_version").fetchone()[0]
+            if ver >= SCHEMA_VERSION:
                 return
-            legacy = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is not None
-            if legacy:
-                self._backup()
+            has_users = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is not None
+            legacy = has_users and ver < 2  # v1 (single-user) needs the full upgrade; v2 only gains a table
+            if has_users:
+                self._backup("pre-multiuser" if legacy else "pre-v3")
             c.execute("PRAGMA foreign_keys=OFF")  # table rebuilds; must be set outside a transaction
             try:
                 c.execute("BEGIN IMMEDIATE")
@@ -153,8 +157,8 @@ class Repo:
             finally:
                 c.execute("PRAGMA foreign_keys=ON")
 
-    def _backup(self):
-        dest = f"{self.path}.pre-multiuser-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.bak"
+    def _backup(self, label):
+        dest = f"{self.path}.{label}-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.bak"
         os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # private from the first byte
         dst = sqlite3.connect(dest)
         try:
@@ -321,10 +325,42 @@ class Repo:
 
     # ---- connector mappings (external Telegram id / sender address -> user) ----
     def mappings(self, uid) -> dict:
-        out = {"telegram": [], "email": []}
+        out = {"telegram": [], "email": []}  # administrator-editable kinds; Slack links are managed via pairing only
         for r in self.q("SELECT kind, external_id FROM connector_maps WHERE user_id=? ORDER BY external_id", uid):
-            out[r["kind"]].append(r["external_id"])
+            if r["kind"] in out:
+                out[r["kind"]].append(r["external_id"])
         return out
+
+    # ---- chat pairing (Telegram / Slack) ----
+    def linked_accounts(self, uid) -> list[dict]:
+        return self.q("SELECT kind, external_id FROM connector_maps WHERE user_id=? AND kind IN ('telegram','slack') "
+                      "ORDER BY kind, external_id", uid)
+
+    def unlink_account(self, uid, kind, external_id) -> bool:
+        return self.n("DELETE FROM connector_maps WHERE user_id=? AND kind=? AND external_id=? AND kind IN ('telegram','slack')",
+                      uid, kind, str(external_id).strip().lower()) > 0
+
+    def set_pairing_code(self, uid, code_hash, expires_at):
+        """One live code per user: a new one replaces any unused older one."""
+        self.x("INSERT INTO pairing_codes VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+               "code_hash=excluded.code_hash, expires_at=excluded.expires_at", uid, code_hash, expires_at)
+
+    def consume_pairing_code(self, code_hash, kind, external_id) -> str:
+        """Atomically spend a code and link the chat account. Returns 'ok', 'invalid' (unknown/expired/spent/disabled user)
+        or 'taken' (that chat account already belongs to another user; the code is NOT spent)."""
+        ext = str(external_id).strip().lower()
+        with self.tx():
+            row = self.q1("SELECT p.user_id FROM pairing_codes p JOIN users u ON u.id=p.user_id "
+                          "WHERE p.code_hash=? AND p.expires_at>? AND u.disabled=0", code_hash, now_iso())
+            if not row:
+                return "invalid"
+            o = self.q1("SELECT user_id FROM connector_maps WHERE kind=? AND external_id=?", kind, ext)
+            if o and o["user_id"] != row["user_id"]:
+                return "taken"
+            if self.n("DELETE FROM pairing_codes WHERE code_hash=?", code_hash) != 1:  # single use, even under races
+                return "invalid"
+            self.x("INSERT OR IGNORE INTO connector_maps(kind,external_id,user_id) VALUES(?,?,?)", kind, ext, row["user_id"])
+            return "ok"
 
     def set_mappings(self, uid, kind, ids: list[str]):
         """Replace a user's mappings of one kind. Raises KeyError(id) if an id already belongs to another user."""

@@ -1,6 +1,8 @@
 """App state + business logic shared by routes and connectors."""
 import json
 import re
+import secrets
+from datetime import UTC, datetime, timedelta
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
@@ -10,14 +12,15 @@ from .db import Repo, auto_tags_for, extract_hashtags
 from .media import Transcriber
 from .search import Embedder
 
-SOURCES = {"web", "shortcut", "email", "telegram", "api"}
+SOURCES = {"web", "shortcut", "email", "telegram", "slack", "api"}
 URL_RE = re.compile(r"^https?://\S+$", re.I)
 DASH_RE = re.compile(r"^\s*[-*]\s+(?:\[([ xX])\]\s*)?(.*\S)\s*$")
-SECRET_FIELDS = {"imap": {"password"}, "telegram": {"bot_token"}, "ai": {"api_key"}}
+SECRET_FIELDS = {"imap": {"password"}, "telegram": {"bot_token"}, "slack": {"bot_token", "app_token"}, "ai": {"api_key"}}
 CONNECTOR_DEFAULTS = {
     "imap": {"enabled": False, "host": "", "port": 993, "username": "", "password": "", "folder": "INBOX",
              "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": ""},
     "telegram": {"enabled": False, "bot_token": "", "confirm": True},
+    "slack": {"enabled": False, "bot_token": "", "app_token": "", "confirm": True},
     "ai": {"enabled": False, "provider": "openai-compatible", "base_url": "", "api_key": "", "model": ""},
 }
 
@@ -30,6 +33,8 @@ class AppState:
     transcriber: Transcriber
     fernet: Any
     limiter: security.RateLimiter = field(default_factory=security.RateLimiter)
+    pair_sender: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # wrong codes per chat account
+    pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))  # wrong codes, all senders
     worker: Any = None
     connectors: dict = field(default_factory=dict)
 
@@ -154,3 +159,45 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
     elif state.worker:
         state.worker.submit(iid)
     return repo.get_item(uid, iid)
+
+
+# ---------- chat pairing codes ----------
+PAIR_TTL = timedelta(minutes=10)
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+START_RE = re.compile(r"/start(?:@\w+)?\s+(.+)", re.I | re.S)
+PAIR_RE = re.compile(rf"[{PAIR_ALPHABET}]{{8}}")
+
+
+def new_pairing_code(state: AppState, uid: int) -> tuple[str, str]:
+    """Create a single-use code for `uid` (replacing any unused one). Only its hash is stored."""
+    raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    exp = (datetime.now(UTC) + PAIR_TTL).isoformat(timespec="seconds")
+    state.repo.set_pairing_code(uid, security.hash_token(raw), exp)
+    return f"{raw[:4]}-{raw[4:]}", exp
+
+
+def pairing_code_in(text: str) -> str | None:
+    """The code if the whole message is one (optionally after /start); anything else is not a pairing attempt."""
+    t = (text or "").strip()
+    m = START_RE.fullmatch(t)
+    t = re.sub(r"[-\s]", "", m.group(1) if m else t).upper()
+    return t if PAIR_RE.fullmatch(t) else None
+
+
+def try_pair(state: AppState, kind: str, external_id: str, text: str) -> str | None:
+    """Pairing attempt from a chat account that is not linked. Returns a reply, or None if `text` is not a code (ignore)."""
+    code = pairing_code_in(text)
+    if not code:
+        return None
+    key = f"{kind}:{external_id}"
+    if state.pair_sender.blocked(key) or state.pair_global.blocked("all"):
+        return "Too many attempts. Please wait a few minutes and try again."
+    res = state.repo.consume_pairing_code(security.hash_token(code), kind, external_id)
+    if res == "ok":
+        state.pair_sender.reset(key)
+        return "Linked ✓ Anything you send here is now saved to your Elestash library."
+    if res == "taken":
+        return "This chat account is already linked to another Elestash user. Unlink it in that user's Settings first."
+    state.pair_sender.fail(key)
+    state.pair_global.fail("all")
+    return "That code is invalid or has expired. Generate a new one in Elestash Settings."

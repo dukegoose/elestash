@@ -155,6 +155,7 @@ dependencies = [
     { name = "python-multipart" },
     { name = "trafilatura" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
     { name = "yt-dlp" },
 ]
 
@@ -181,6 +182,7 @@ requires-dist = [
     { name = "python-multipart" },
     { name = "trafilatura" },
     { name = "uvicorn", extras = ["standard"] },
+    { name = "websockets" },
     { name = "yt-dlp" },
 ]
 

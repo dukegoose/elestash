@@ -6,7 +6,7 @@ import logging
 import httpx
 
 from .. import security
-from ..service import capture_item, connector_config
+from ..service import capture_item, connector_config, try_pair
 from .base import BaseChatConnector
 
 log = logging.getLogger("elestash.telegram")
@@ -56,10 +56,17 @@ class TelegramConnector(BaseChatConnector):
         cfg = connector_config(self.state, "telegram")
         tg_id = msg["from"]["id"]
         owner = self.state.repo.mapped_user("telegram", tg_id)  # unmapped or disabled: silently ignored
-        if not owner:
-            log.info("ignored message from unmapped or disabled user")
-            return None
         chat = msg["chat"]["id"]
+        if not owner:  # unlinked: the only thing we react to is a valid-looking pairing code sent in a private chat
+            reply = None
+            if "message" in upd and msg["chat"].get("type") == "private":
+                reply = try_pair(self.state, "telegram", tg_id, msg.get("text") or "")
+            if reply:
+                try:
+                    await self.send(chat, reply)
+                except Exception:
+                    log.warning("telegram reply failed")
+            return reply
         text = (msg.get("text") or msg.get("caption") or "").strip()
         cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else None
         reply = None
@@ -116,7 +123,7 @@ class TelegramConnector(BaseChatConnector):
     async def _loop(self):
         while True:
             cfg = connector_config(self.state, "telegram")
-            if not (cfg["enabled"] and cfg["bot_token"] and self.state.repo.has_mappings("telegram")):
+            if not (cfg["enabled"] and cfg["bot_token"]):
                 await asyncio.sleep(10)
                 continue
             try:

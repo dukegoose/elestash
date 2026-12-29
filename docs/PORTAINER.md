@@ -84,7 +84,15 @@ Reminder emails go only to the person who owns the reminder, at their linked add
 2. Message **@userinfobot** to get your numeric user ID.
 3. In Settings, turn **Enabled** on and paste the **Bot token**.
 4. Switch **Reply on save** on if you want the bot to answer "saved". Click **Save**.
-5. Under **Users**, tap the person, put their numeric ID in **Telegram IDs**, and click **Save links**. Each person gets their own ID. Their messages go into their own library, and `/start` and `/stop` only affect the person who sent them. Anyone not linked to a user is ignored. No port forwarding is needed.
+5. Each person links their own Telegram: they sign in to Elestash, open **Settings → Stash from Chat**, click **Create pairing code**, then open a **private chat** with your bot and send the code (or `/start CODE`). The bot answers "Linked". The code works once and expires after 10 minutes. Their messages then go into their own library, and `/start` and `/stop` only affect the person who sent them. Anyone not linked is ignored. No port forwarding is needed.
+6. To unlink, use **Unlink** in the same place. (Older setups where you typed Telegram IDs under **Users** keep working.)
+
+**Slack App** (save things by messaging Elestash in Slack, or with the "Stash in Elestash" shortcut on any message).
+1. Go to <https://api.slack.com/apps> → **Create New App** → **From a manifest**, choose your workspace, and paste the contents of `docs/slack-app-manifest.yaml` from the Elestash repository.
+2. Click **Install to Workspace**, then copy the **Bot User OAuth Token** (starts with `xoxb-`).
+3. On **Basic Information → App-Level Tokens**, click **Generate Token and Scopes**, add the scope `connections:write`, and copy the token (starts with `xapp-`).
+4. In Elestash, open **Settings → Slack App**, turn **Enabled** on, paste both tokens, and click **Save**. It starts within a few seconds. No restart, no port forwarding.
+5. Each person opens **Settings → Stash from Chat**, creates a pairing code, and sends it to the Elestash app as a direct message in Slack (Apps → Elestash → Messages). Then DMs to the app, and the **Stash in Elestash** shortcut (⋯ menu on a message), save into that person's own library with the `#slack` tag. Replies to the shortcut are private to the person who used it.
 
 **AI Provider** (lets you ask questions about your library).
 1. Turn **Enabled** on.
@@ -107,7 +115,7 @@ Once HTTPS works, edit the stack and set the environment variable `ELESTASH_COOK
 
 ## Backups
 
-Everything for all users is in `/mnt/user/appdata/elestash` (`elestash.db`, `uploads/`, `.secret_key`, `models/`). Older installs may have `capture.db` instead of `elestash.db`; Elestash keeps using it. Keep `.secret_key`: without it the saved email, Telegram and AI secrets cannot be read.
+Everything for all users is in `/mnt/user/appdata/elestash` (`elestash.db`, `uploads/`, `.secret_key`, `models/`). Older installs may have `capture.db` instead of `elestash.db`; Elestash keeps using it. Keep `.secret_key`: without it the saved email, Telegram, Slack and AI secrets cannot be read.
 
 1. In Portainer, stop the `elestash` container.
 2. Copy the whole folder somewhere safe (or use unRaid's Appdata Backup plugin). You can skip `models/`.
@@ -127,4 +135,6 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 - **Container is "unhealthy" or keeps restarting**: open **Containers → elestash → Logs** and read the last lines. Most often it is one of the two items below.
 - **"Permission denied" writing `/data`**: the folder is not owned by 1000:1000. Run `chown -R 1000:1000 /mnt/user/appdata/elestash` in the unRaid terminal, then restart the container.
 - **"unauthorized" or "denied" when pulling the image**: the registry login is wrong. Check Part 2: the username is your GitHub username, the token has `read:packages`, has not expired, and the stack uses the ghcr.io registry. Fix it under **Registries**, then deploy again.
+- **Slack does not answer**: check Settings → Slack App is Enabled with both tokens saved, and that the app manifest was applied (Socket Mode on, `message.im` event, the three bot scopes). Then look at **Containers → elestash → Logs** for "slack connection failed". If a person's DMs are ignored they have not paired yet.
+- **"Too many attempts" when pairing**: wait about 10 minutes, then create a fresh code.
 - **Page does not load**: check the container is running and nothing else uses port 27246.

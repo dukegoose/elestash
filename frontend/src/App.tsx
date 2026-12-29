@@ -15,7 +15,7 @@ const NAV: [View, string, typeof Inbox][] = [
   ["archived", "Archived", Archive], ["trash", "Trash", Trash2], ["notag", "No Tag", TagIcon],
 ];
 const KINDS = ["note", "checklist", "link", "image", "voice", "video", "file"];
-const SOURCES = ["web", "ios", "email", "telegram"];
+const SOURCES = ["web", "ios", "email", "telegram", "slack"];
 const DATE_HINT = /\b(today|yesterday|this week|last week|this month|last month|last \d+ days)\b/i;
 const useDesktop = () => {
   const [d, setD] = useState(() => matchMedia("(min-width:1024px)").matches);

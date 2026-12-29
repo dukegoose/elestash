@@ -1,0 +1,33 @@
+# Slack app manifest for Elestash. In Slack: https://api.slack.com/apps -> Create New App -> From a manifest -> paste this.
+# Socket Mode means Slack never connects to your server: Elestash opens an outbound connection, so no port needs opening.
+display_information:
+  name: Elestash
+  description: Stash Slack messages, links and files in your private Elestash library.
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Elestash
+    always_online: false
+  shortcuts:
+    - name: Stash in Elestash
+      type: message
+      callback_id: stash_in_elestash
+      description: Save this message to your Elestash library
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - im:history
+      - files:read
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.im
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

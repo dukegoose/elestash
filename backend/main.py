@@ -9,6 +9,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import __version__, security
 from .config import Settings
 from .connectors.imap_intake import ImapConnector
+from .connectors.slack_bot import SlackConnector
 from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
 from .media import Transcriber
@@ -46,7 +47,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
         if not cfg.disable_background:
             state.worker = Worker(state)
             await state.worker.start()
-            state.connectors = {"telegram": TelegramConnector(state), "imap": ImapConnector(state)}
+            state.connectors = {"telegram": TelegramConnector(state), "slack": SlackConnector(state), "imap": ImapConnector(state)}
             for c in state.connectors.values():
                 await c.start()
             tasks.append(asyncio.create_task(scheduler_loop(state)))

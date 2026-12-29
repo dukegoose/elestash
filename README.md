@@ -28,8 +28,8 @@ ELESTASH_DATA_DIR=./data uv run python -m backend.main   # port 27246
 
 ## Features
 
-- **Capture**: `POST /api/v1/capture` (JSON or multipart) from web, PWA, iOS Shortcut, email, Telegram. Returns `201` immediately; transcription, link previews, PDF text and embeddings run in a background queue (`processing_status`: pending → processing → ready/partial/error). Add `?sync=true` to wait.
-- **Auto-tags**: `#web #shortcut #email #telegram` (source), `#note #link #checklist #image #voice #video #file` (type), `#youtube #tiktok #instagram` (domain), plus your own `#hashtags`. Lines starting with `- ` become a checklist.
+- **Capture**: `POST /api/v1/capture` (JSON or multipart) from web, PWA, iOS Shortcut, email, Telegram, Slack. Returns `201` immediately; transcription, link previews, PDF text and embeddings run in a background queue (`processing_status`: pending → processing → ready/partial/error). Add `?sync=true` to wait.
+- **Auto-tags**: `#web #shortcut #email #telegram #slack` (source), `#note #link #checklist #image #voice #video #file` (type), `#youtube #tiktok #instagram` (domain), plus your own `#hashtags`. Lines starting with `- ` become a checklist.
 - **Search**: SQLite FTS5 + local ONNX embeddings (`BAAI/bge-small-en-v1.5`) fused with Reciprocal Rank Fusion. Date phrases work inside queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
 - **Media**: faster-whisper transcription, yt-dlp video links (captions first, then audio → whisper; falls back to URL + `#needs-media`), PDF/text extraction, readable article archiving.
 - **Reminders**: "tomorrow at 3pm", "in 2 hours", "next monday"; delivered via Telegram/email when enabled.
@@ -44,10 +44,25 @@ One Elestash instance can serve several people, each with a **private library**:
 - **Everyone** can change their own password (current password required), create their own API tokens, and set their own theme and timezone. The token scope called `admin` means "full access to my own library", not server administrator.
 - **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens and links; user IDs are never reused.
 - **Telegram and email**: the administrator links each Telegram user ID and each sender address to one user. Messages land in that user's library; unlinked senders and disabled users are ignored. `/start` and `/stop` apply to the Telegram user who sent them. Reminders go only to the owner: to their linked Telegram IDs, and by email only to their linked address (the administrator's reminders use the configured "Admin reminders to" address).
+- **Telegram and Slack pairing**: each person links their own chat account. In Settings → **Stash from Chat** they create a pairing code (8 characters, works once, expires after 10 minutes, a new code replaces the old one; only a hash is stored) and send it to the bot: in a private Telegram chat (`/start CODE` or just the code) or in a Slack direct message to the Elestash app. From then on their messages go into their own library only. They can unlink at any time in the same place. A code can never take over a chat account that already belongs to someone else, wrong guesses are rate limited per sender and for the whole server, and messages from unlinked senders are ignored. Telegram IDs the administrator already set up keep working.
 - **API tokens** write into the library of the user who created them.
-- **Upgrading** a single-user install: everything moves to the first account (which becomes the administrator), including preferences and the old allowed Telegram IDs and senders. Before changing anything Elestash writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat.
+- **Upgrading** a single-user install: everything moves to the first account (which becomes the administrator), including preferences and the old allowed Telegram IDs and senders. Before changing anything Elestash writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat. Updating a multi-user install to the version with chat pairing adds one small table and likewise writes a backup first (`elestash.db.pre-v3-<time>.bak`).
 - The AI provider is one server-wide setting: when enabled, each user's questions and their own matching items are sent to it. Items marked Local only are never sent.
 - `GET /health` is public and minimal (status, version, model-loaded flags); it contains no counts or user data.
+
+## Slack
+
+Off by default. Elestash connects out to Slack with **Socket Mode**, so you do not open any port or need a public URL. People can then DM the Elestash app (text, links, files) or use the **Stash in Elestash** message shortcut (the ⋯ menu on any message → More message shortcuts). Items get the `#slack` tag. In a channel, the shortcut's confirmation is a private "only visible to you" reply that never repeats the message.
+
+Setup (administrator, about 5 minutes):
+
+1. Go to <https://api.slack.com/apps> → **Create New App** → **From a manifest**, pick your workspace, and paste the contents of [`docs/slack-app-manifest.yaml`](docs/slack-app-manifest.yaml).
+2. **Install to Workspace** (Install App page) and copy the **Bot User OAuth Token** (`xoxb-…`).
+3. **Basic Information → App-Level Tokens → Generate Token**, add the scope `connections:write`, and copy the token (`xapp-…`).
+4. In Elestash: Settings → **Slack App**: turn **Enabled** on, paste both tokens, click **Save**. Changes apply within seconds; no restart needed.
+5. Everyone who wants to use it creates a pairing code in Settings → **Stash from Chat** and sends it to the Elestash app in Slack (Apps → Elestash → Messages).
+
+Security notes: tokens are stored encrypted. Files are downloaded only from `https://files.slack.com`, never through redirects, and the bot token is sent nowhere else. They go through the same file-type and size checks as uploads. Bot messages, edits and deletions are ignored; only direct messages and the shortcut are handled. Dependency: `websockets` (already installed with the web server).
 
 ## Security model
 

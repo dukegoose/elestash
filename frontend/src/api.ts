@@ -14,9 +14,10 @@ export type TokenInfo = { id: number; name: string; scopes: string; created_at: 
 export type Mappings = { telegram: string[]; email: string[] };
 export type Me = { id: number; username: string; is_admin: boolean; mappings: Mappings };
 export type UserRow = { id: number; username: string; is_admin: boolean; disabled: boolean; created_at: string; mappings: Mappings };
+export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
-  theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean;
-  connectors?: { imap: Record<string, any>; telegram: Record<string, any>; ai: Record<string, any> }; // administrator only
+  theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean; chat_enabled: { telegram: boolean; slack: boolean };
+  connectors?: { imap: Record<string, any>; telegram: Record<string, any>; slack: Record<string, any>; ai: Record<string, any> }; // administrator only
 };
 
 export class ApiError extends Error {
@@ -64,6 +65,9 @@ export const api = {
   resetPassword: (id: number, password: string) => req("POST", `/api/v1/users/${id}/password`, { password }),
   removeUser: (id: number) => req("DELETE", `/api/v1/users/${id}`),
   setMappings: (id: number, m: Mappings) => req<{ mappings: Mappings }>("PUT", `/api/v1/users/${id}/mappings`, m),
+  linkedAccounts: () => get<{ accounts: LinkedAccount[] }>("/api/v1/settings/linked-accounts").then((r) => r.accounts),
+  pairingCode: () => req<{ code: string; expires_at: string }>("POST", "/api/v1/settings/pairing-code"),
+  unlinkAccount: (a: LinkedAccount) => req("DELETE", `/api/v1/settings/linked-accounts/${a.kind}/${encodeURIComponent(a.external_id)}`),
   tokens: () => get<{ tokens: TokenInfo[] }>("/api/v1/auth/tokens"),
   createToken: (name: string, scopes: string[]) =>
     req<{ id: number; name: string; scopes: string[]; token: string }>("POST", "/api/v1/auth/tokens", { name, scopes }),

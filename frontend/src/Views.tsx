@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
-import { api, type Item, type Me, type Reminder, type UserRow } from "./api";
+import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { errMsg, when } from "./util";
@@ -106,7 +106,7 @@ const field = "w-full min-w-0 bg-transparent text-right text-[15px] outline-none
 
 type Conn = Record<string, any>;
 function Connector({ name, title, footer, fields, extra }: {
-  name: "imap" | "telegram" | "ai"; title: string; footer?: string; extra?: ReactNode;
+  name: "imap" | "telegram" | "slack" | "ai"; title: string; footer?: string; extra?: ReactNode;
   fields: { key: string; label: string; type?: "text" | "number" | "secret" | "list" | "switch"; ph?: string }[];
 }) {
   const toast = useToast();
@@ -216,17 +216,51 @@ function Account({ me }: { me: Me }) {
     catch (e) { toast({ msg: errMsg(e) }); }
     setBusy(false);
   };
-  const linked = [...me.mappings.telegram.map((t) => `Telegram ${t}`), ...me.mappings.email];
+  const linked = me.mappings.email;
   const pwField = (label: string, v: string, set: (s: string) => void, ac: string) => (
     <Row label={label}><input className={field} type="password" autoComplete={ac} aria-label={label} value={v} onChange={(e) => set(e.target.value)} /></Row>
   );
   return (
-    <Group title="Account" footer={linked.length ? `Linked by your administrator: ${linked.join(", ")}` : "Telegram and email saving is set up by your administrator."}>
+    <Group title="Account" footer={linked.length ? `Email linked by your administrator: ${linked.join(", ")}` : "Email saving is set up by your administrator."}>
       <Row label="Signed in as" hint={me.is_admin ? "Administrator" : undefined}><span className="text-[15px] text-mute">{me.username}</span></Row>
       {pwField("Current password", cur, setCur, "current-password")}
       {pwField("New password", pw, setPw, "new-password")}
       {pwField("Confirm new", pw2, setPw2, "new-password")}
       <div className="flex justify-end p-3"><button className="btn btn-primary" disabled={busy || !cur || !pw} onClick={save}>Change password</button></div>
+    </Group>
+  );
+}
+
+function ChatAccounts({ enabled }: { enabled: { telegram: boolean; slack: boolean } }) {
+  const toast = useToast();
+  const [list, setList] = useState<LinkedAccount[]>([]), [code, setCode] = useState<{ code: string; expires_at: string } | null>(null);
+  const load = () => api.linkedAccounts().then(setList).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const make = () => api.pairingCode().then(setCode).catch((e) => toast({ msg: errMsg(e) }));
+  const unlink = (a: LinkedAccount) => confirm(`Unlink this ${a.kind === "slack" ? "Slack" : "Telegram"} account?`) &&
+    api.unlinkAccount(a).then(() => { toast({ msg: "Unlinked" }); load(); }).catch((e) => toast({ msg: errMsg(e) }));
+  const where = [enabled.telegram && "Telegram", enabled.slack && "Slack"].filter(Boolean).join(" or ");
+  return (
+    <Group title="Stash from Chat" footer={where
+      ? `Create a code, then send it to the Elestash bot in a private ${where} chat${enabled.slack ? " (in Slack: a direct message)" : ""}. A code works once and expires after 10 minutes.`
+      : "Telegram and Slack are off. Ask your administrator to turn one on."}>
+      {list.map((a) => (
+        <Row key={a.kind + a.external_id} label={a.kind === "slack" ? "Slack" : "Telegram"} hint={a.external_id}>
+          <button className="btn btn-danger" onClick={() => unlink(a)}>Unlink</button>
+        </Row>
+      ))}
+      {where && (
+        <div className="space-y-3 p-4">
+          {code && (
+            <div className="rounded-xl bg-sunk p-3 text-sm">
+              <code className="block text-center text-2xl font-semibold tracking-widest" aria-label="Pairing code">{code.code}</code>
+              <p className="mt-1 text-center text-xs text-mute">Expires at {new Date(code.expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+            </div>
+          )}
+          <button className="btn btn-primary" onClick={make}>{code ? "New code" : "Create pairing code"}</button>
+          {code && <button className="btn ml-2" onClick={() => { load(); setCode(null); }}>Done</button>}
+        </div>
+      )}
     </Group>
   );
 }
@@ -284,8 +318,8 @@ function Users() {
 
 export function SettingsView({ density, setDensity }: { density: string; setDensity: (d: string) => void }) {
   const toast = useToast();
-  const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null);
-  useEffect(() => { api.settings().then((s) => setTz(s.timezone)).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
+  useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
   const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
   const [testing, setTesting] = useState(false);
   const test = async () => {
@@ -312,6 +346,7 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
         </Row>
       </Group>
       {me && <Account me={me} />}
+      {me && <ChatAccounts enabled={chat} />}
       <Tokens />
       {me?.is_admin && <>
       <Users />
@@ -323,9 +358,15 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
           { key: "notify_to", label: "Admin reminders to", ph: "you@example.com" },
         ]} />
-      <Connector name="telegram" title="Telegram Bot" footer="Off by default. Only Telegram IDs linked to a user (under Users) can save items, into that user's library."
+      <Connector name="telegram" title="Telegram Bot" footer="Off by default. People link their own chat in Settings with a pairing code; only linked chats can save items, into their own library."
         fields={[
           { key: "bot_token", label: "Bot token", type: "secret", ph: "From @BotFather" },
+          { key: "confirm", label: "Reply on save", type: "switch" },
+        ]} />
+      <Connector name="slack" title="Slack App" footer="Off by default. Needs a Slack app (see the README for the manifest): paste its bot token (xoxb-…) and app-level token (xapp-…). Uses Socket Mode, so no inbound port is needed. Tokens are encrypted and never shown again."
+        fields={[
+          { key: "bot_token", label: "Bot token", type: "secret", ph: "xoxb-…" },
+          { key: "app_token", label: "App-level token", type: "secret", ph: "xapp-…" },
           { key: "confirm", label: "Reply on save", type: "switch" },
         ]} />
       <Connector name="ai" title="AI Provider (Optional)" footer="Off by default. When on, questions and the matching items are sent to this provider. Items marked Local only are never sent."
