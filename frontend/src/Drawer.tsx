@@ -96,6 +96,7 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                   <input className="input" placeholder="space-separated, e.g. recipe travel" value={tags} onChange={(e) => setTags(e.target.value)} />
                 </label>
                 <LinkCard item={item} />
+                <BrowserMeta meta={item.meta?.browser} />
                 <Media item={item} full />
                 {sug && (sug.tags.length > 0 || sug.pages.length > 0 || sug.reminder) && (
                   <section aria-label="Suggestions" className="card space-y-2 p-4">
@@ -188,3 +189,20 @@ const Row = ({ label, hint, children }: { label: string; hint?: string; children
     {children}
   </div>
 );
+
+const safeHref = (u: unknown) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+function BrowserMeta({ meta }: { meta?: Record<string, any> }) {
+  if (!meta || typeof meta !== "object") return null;
+  const href = safeHref(meta.canonical_url), rows: [string, string][] = [
+    ["Capture type", meta.type], ["Site", meta.site_name], ["Author", meta.author], ["Description", meta.description],
+    ["Captured", meta.captured_at && !isNaN(Date.parse(meta.captured_at)) ? when(meta.captured_at) : ""],
+  ].filter((r): r is [string, string] => typeof r[1] === "string" && !!r[1]);
+  if (!rows.length && !href) return null;
+  return (
+    <section aria-label="Browser capture" className="card space-y-1.5 p-4 text-sm">
+      <h3 className="text-sm font-semibold text-mute">Browser capture</h3>
+      {rows.map(([k, v]) => <div key={k} className="flex gap-3"><span className="w-24 shrink-0 text-mute">{k}</span><span className="min-w-0 break-words">{v}</span></div>)}
+      {href && <div className="flex gap-3"><span className="w-24 shrink-0 text-mute">Canonical</span><a className="min-w-0 break-all text-accent underline" href={href} target="_blank" rel="noopener noreferrer">{href}</a></div>}
+    </section>
+  );
+}

@@ -3,6 +3,7 @@ Postgres+pgvector class with the same methods."""
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -149,6 +150,15 @@ CREATE TABLE IF NOT EXISTS push_subscriptions(id INTEGER PRIMARY KEY, user_id IN
   endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
 """
+SCHEMA_V11 = """
+CREATE TABLE IF NOT EXISTS extension_pairing_codes(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, scopes TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS extension_connections(token_id INTEGER PRIMARY KEY REFERENCES api_tokens(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS extension_captures(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+  result TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, UNIQUE(user_id, idempotency_key));
+"""
 COLOR_NAMES = {"red": "#c0392b", "orange": "#d9730d", "yellow": "#c9a227", "green": "#2f8f5b", "teal": "#1f8a8a",
                "blue": "#2f6fd0", "purple": "#7b4fc4", "pink": "#c8467f", "gray": "#6b7280", "grey": "#6b7280"}
 COLOR_TARGETS = ("card", "text", "border")
@@ -267,6 +277,9 @@ class Repo:
                 self._add_cols(V9_COLS)
                 for st in _stmts(SCHEMA_V10):
                     c.execute(st)
+                for st in _stmts(SCHEMA_V11):
+                    c.execute(st)
+                c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("foreign key check failed after migration")
@@ -425,7 +438,7 @@ class Repo:
 
     def purge_expired_auth(self) -> int:
         now = now_iso()
-        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now)
+        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM extension_pairing_codes WHERE expires_at<?", now)
 
     def create_session(self, token_hash, uid, expires_at):
         self.x("INSERT INTO sessions VALUES(?,?,?)", token_hash, uid, expires_at)
@@ -447,16 +460,38 @@ class Repo:
                       uid, name, token_hash, ",".join(scopes), now_iso())
 
     def api_token_by_hash(self, token_hash):
-        r = self.q1("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL", token_hash)
+        """Live token (not revoked, not expired). `expires_at`/`paired` are set only for extension-paired tokens."""
+        r = self.q1("SELECT t.*, c.expires_at, c.token_id IS NOT NULL AS paired FROM api_tokens t "
+                    "LEFT JOIN extension_connections c ON c.token_id=t.id WHERE t.token_hash=? AND t.revoked_at IS NULL", token_hash)
         if r:
             now = now_iso()
+            if r["expires_at"] and r["expires_at"] <= now:
+                return None
             # throttle: last_used_at is only a display hint, don't turn every read into a write
             if not r["last_used_at"] or r["last_used_at"] < (datetime.fromisoformat(now) - timedelta(seconds=60)).isoformat(timespec="seconds"):
                 self.x("UPDATE api_tokens SET last_used_at=? WHERE id=?", now, r["id"])
         return r
 
     def list_api_tokens(self, uid):
-        return self.q("SELECT id,name,scopes,created_at,last_used_at,revoked_at FROM api_tokens WHERE user_id=? ORDER BY id", uid)
+        return self.q("SELECT t.id,t.name,t.scopes,t.created_at,t.last_used_at,t.revoked_at,c.expires_at FROM api_tokens t "
+                      "LEFT JOIN extension_connections c ON c.token_id=t.id WHERE t.user_id=? ORDER BY t.id", uid)
+
+    def set_ext_pairing_code(self, uid, code_hash, name, scopes, expires_at):
+        """One live code per user: a new one replaces any unused older one."""
+        self.x("INSERT INTO extension_pairing_codes VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash, "
+               "name=excluded.name, scopes=excluded.scopes, expires_at=excluded.expires_at", uid, code_hash, name, ",".join(scopes), expires_at)
+
+    def consume_ext_pairing_code(self, code_hash, token_hash, token_expires_at):
+        """Spend the code and create the paired token in ONE transaction. None if unknown/expired/spent/disabled user."""
+        with self.tx():
+            row = self.q1("SELECT p.* FROM extension_pairing_codes p JOIN users u ON u.id=p.user_id "
+                          "WHERE p.code_hash=? AND p.expires_at>? AND u.disabled=0", code_hash, now_iso())
+            if not row or self.n("DELETE FROM extension_pairing_codes WHERE code_hash=?", code_hash) != 1:  # single use, even under races
+                return None
+            scopes = row["scopes"].split(",")
+            tid = self.create_api_token(row["user_id"], row["name"], token_hash, scopes)
+            self.x("INSERT INTO extension_connections VALUES(?,?)", tid, token_expires_at)
+            return {"user_id": row["user_id"], "token_id": tid, "scopes": scopes}
 
     def revoke_api_token(self, uid, tid) -> bool:
         return self.n("UPDATE api_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL", now_iso(), tid, uid) > 0

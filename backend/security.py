@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 SESSION_COOKIE = "elestash_session"
 LEGACY_SESSION_COOKIE = "capture_session"
 SESSION_TTL = 30 * 24 * 3600
-SCOPES = {"capture:write", "read", "admin"}
+SCOPES = {"capture:write", "read", "admin", "tags:read"}
 
 # ---------- passwords & tokens ----------
 _ph = PasswordHasher()  # Argon2id by default

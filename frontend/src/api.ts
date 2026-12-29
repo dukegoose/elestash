@@ -13,7 +13,7 @@ export type UndoRec = { id: number; archived: boolean; deleted_at: string | null
 export type Suggestions = { tags: { name: string; reason: string }[]; pages: { id: number; name: string; reason: string }[]; reminder: { due_at: string; reason: string } | null };
 export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number; trigger_keywords: string[] };
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string; recurrence?: string | null; time_defaulted?: boolean };
-export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
+export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at?: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
 export type Me = { id: number; username: string; is_admin: boolean; mappings: Mappings };
 export type UserRow = { id: number; username: string; is_admin: boolean; disabled: boolean; created_at: string; mappings: Mappings };
@@ -77,6 +77,8 @@ export const api = {
   createToken: (name: string, scopes: string[]) =>
     req<{ id: number; name: string; scopes: string[]; token: string }>("POST", "/api/v1/auth/tokens", { name, scopes }),
   revokeToken: (id: number) => req("DELETE", `/api/v1/auth/tokens/${id}`),
+  extensionCode: (name: string, scopes: string[]) =>
+    req<{ code: string; expires_at: string }>("POST", "/api/v1/settings/extension-pairing-code", { name, scopes }),
 
   items: (f: Filter, q: string, limit = 50, offset = 0, signal?: AbortSignal) =>
     get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit, offset }), signal).then((r) => r.items),

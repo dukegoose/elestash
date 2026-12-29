@@ -1,0 +1,39 @@
+# Privacy policy — Save to Elestash browser extension
+
+_Last updated: 2026-12-29. Applies to the Save to Elestash extension for Chrome, Edge, Brave and Firefox._
+
+## Summary
+Save to Elestash saves web content to **your own self-hosted Elestash server**, only when you ask. The developers receive nothing: there is no analytics, telemetry, crash reporting, advertising, cloud relay or remote code.
+
+## Single purpose
+Let a user save the current page, a selection, a link or an image, with an optional note and tags, to their own Elestash server.
+
+## What is handled, and where it goes
+When you click Stash, use the shortcut, or pick a right-click item, the extension sends to the server address **you entered** (and no other):
+- the page URL and title, and basic page metadata (description, author, site name, language, canonical URL);
+- selected text, link or image URL, your note, tags and options;
+- your access token (authentication information), in an `Authorization` header.
+
+It also asks your server for your tag names for suggestions. Nothing is sent without a user action; there is no background page reading, no browsing-history collection, and no content scripts. Your server then stores it under your account. By default your server may fetch the saved public page (link preview) or image directly from the original site, without your browser cookies; you can disable this per capture (*Skip link preview*) or server-wide. If you enable an AI provider in Elestash, Elestash's own AI settings apply (*Local only* keeps an item away from it). Data is not sold, shared with third parties by the extension, or used for creditworthiness, lending or advertising. Use of data complies with the Chrome Web Store Limited Use requirements.
+
+## Permissions
+| Permission | Why |
+|---|---|
+| `activeTab` | Temporary access to the current tab after you click the icon, press the shortcut or use the menu. |
+| `scripting` | Run one small function at capture time to read page metadata and the selection. No persistent scripts. |
+| `contextMenus` | Right-click stash actions for pages, selections, links and images. |
+| `storage` | Keep your connection, token, preferences, tag cache and recent items on this device. |
+| `alarms` | Retry the offline queue after the background process sleeps. |
+| Optional host permissions (`http://*/*`, `https://*/*`) | Your server's address is unknown when the extension is published. At connect time only the single scheme, host and port you typed is requested. Nothing is granted at install. |
+
+No `tabs`, `cookies`, `history`, `webRequest`, `downloads`, clipboard, notifications or unlimited-storage permissions. The extension is disabled in private windows and requests use no cookies and never follow redirects.
+
+## Local storage and removal
+Stored on your device only: server address, token, username, preferences, cached tags, recent saves, and queued captures (in IndexedDB) until delivered or deleted. The token is kept in `storage.local` (never synced) and is not hardware-encrypted. **Disconnect** revokes the token and deletes all of this; uninstalling also removes it. Tokens can be revoked at any time in Elestash Settings → Browser extension.
+
+## Store data disclosures
+- **Chrome Web Store:** website content (page text/selection, URLs), web history or browsing activity as saved URLs, authentication information (token), and personal content (your notes) — all sent only to the user's own server, only on user action.
+- **Firefox AMO** (`data_collection_permissions.required`): `authenticationInfo`, `browsingActivity`, `websiteContent`.
+- **Edge Add-ons:** same as Chrome.
+
+The extension's source is public: https://github.com/dukegoose/elestash (folder `extension/`). Questions: open an issue in that repository.

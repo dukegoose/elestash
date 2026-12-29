@@ -53,7 +53,7 @@ def world(client, bob):
 
 
 # ---------- route enumeration: a new endpoint must be classified here or this test fails ----------
-PUBLIC = {"GET /health", "GET /api/v1/auth/setup-status", "POST /api/v1/auth/setup", "POST /api/v1/auth/login", "POST /api/v1/auth/logout"}
+PUBLIC = {"GET /health", "GET /api/v1/extension/info", "POST /api/v1/extension/pair", "GET /api/v1/auth/setup-status", "POST /api/v1/auth/setup", "POST /api/v1/auth/login", "POST /api/v1/auth/logout"}
 ADMIN_ONLY = {"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{uid}/disable", "POST /api/v1/users/{uid}/enable",
               "POST /api/v1/users/{uid}/password", "DELETE /api/v1/users/{uid}", "PUT /api/v1/users/{uid}/mappings",
               "PUT /api/v1/settings/connectors/{name}", "POST /api/v1/settings/test-ai"}
@@ -86,6 +86,7 @@ OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /a
             "GET /api/v1/auth/me", "POST /api/v1/auth/password", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
             # chat linking: session-only, covered by tests/test_pairing.py
             "GET /api/v1/settings/linked-accounts", "POST /api/v1/settings/pairing-code",
+            "POST /api/v1/settings/extension-pairing-code", "GET /api/v1/extension/connection", "DELETE /api/v1/extension/connection", "GET /api/v1/extension/tags", "POST /api/v1/extension/capture",
             "DELETE /api/v1/settings/linked-accounts/{kind}/{external_id}",
             # batch B: cross-user cases are in tests/test_batch_b.py
             "POST /api/v1/items/bulk", "POST /api/v1/items/bulk/undo", "POST /api/v1/items/link", "POST /api/v1/items/reorder", "GET /api/v1/items/{iid}/related",
@@ -554,7 +555,7 @@ def test_migration_from_single_user_db(tmp_path):
     c = check_migrated(app, tmp_path)
     # tags are now per user
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 10
+    assert r.q1("PRAGMA user_version")["user_version"] == 11
     new, _ = add_user(c, app, "bob")
     assert new.post("/api/v1/tags", json={"name": "legacytag"}).status_code == 201
     assert new.get("/api/v1/items").json()["items"] == []
@@ -585,7 +586,7 @@ def test_migration_rolls_back_on_failure(tmp_path, monkeypatch):
     c.close()
     monkeypatch.undo()
     r = Repo(p)  # retry succeeds
-    assert r.q1("PRAGMA user_version")["user_version"] == 10 and r.get_user(1)["is_admin"] == 1
+    assert r.q1("PRAGMA user_version")["user_version"] == 11 and r.get_user(1)["is_admin"] == 1
 
 
 def test_migration_of_legacy_capture_db_filename(tmp_path):
@@ -604,7 +605,7 @@ def test_fresh_database_setup(tmp_path):
     app = create_app(cfg, embedder=FakeEmbedder(), transcriber=FakeTranscriber())
     assert bak_files(cfg.data_dir) == []  # nothing to back up
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 10 and r.user_count() == 0
+    assert r.q1("PRAGMA user_version")["user_version"] == 11 and r.user_count() == 0
     c = TestClient(app)
     assert c.get("/api/v1/auth/setup-status").json() == {"setup_required": True}
     assert c.post("/api/v1/auth/setup", json={"username": "first", "password": PW}).status_code == 201

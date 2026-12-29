@@ -14,7 +14,7 @@ from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
 from .media import Transcriber
 from .reminders import scheduler_loop
-from .routes import ai, auth, health, items, push, reminders, settings, tags, users
+from .routes import ai, auth, extension, health, items, push, reminders, settings, tags, users
 from .search import Embedder
 from .service import AppState
 from .worker import Worker
@@ -73,7 +73,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                   redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
     app.add_middleware(SecurityHeaders)
-    for m in (health, auth, users, items, tags, reminders, settings, ai, push):
+    for m in (health, auth, extension, users, items, tags, reminders, settings, ai, push):
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():

@@ -4,12 +4,12 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .. import ai_client
+from .. import ai_client, security
 from ..deps import Principal, get_state, require, require_admin, session_user
 from ..reminders import CHANNELS
-from ..service import (CONNECTOR_DEFAULTS, AppState, connector_config, new_pairing_code, public_connector_config,
+from ..service import (CONNECTOR_DEFAULTS, AppState, connector_config, new_extension_pairing_code, new_pairing_code, public_connector_config,
                        save_connector_config)
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
@@ -117,3 +117,20 @@ def pairing_code(p: Principal = Depends(session_user), state: AppState = Depends
     state.limiter.fail(f"pairgen:{p.user_id}")  # counts every request: at most 5 new codes per 5 minutes
     code, expires_at = new_pairing_code(state, p.user_id)
     return {"code": code, "expires_at": expires_at}
+
+
+class ExtPairIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    scopes: list[str] = ["capture:write", "tags:read"]
+
+
+@router.post("/extension-pairing-code")
+def extension_pairing_code(body: ExtPairIn, p: Principal = Depends(session_user), state: AppState = Depends(get_state)):
+    scopes = sorted(set(body.scopes))
+    if not scopes or set(scopes) - (security.SCOPES - {"admin"}):
+        raise HTTPException(422, f"scopes must be a non-empty subset of {sorted(security.SCOPES - {'admin'})}")
+    if state.limiter.blocked(f"extpairgen:{p.user_id}"):
+        raise HTTPException(429, "too many codes requested; wait a few minutes")
+    state.limiter.fail(f"extpairgen:{p.user_id}")  # counts every request: at most 5 new codes per 5 minutes
+    code, expires_at = new_extension_pairing_code(state, p.user_id, body.name.strip(), scopes)
+    return {"code": code, "expires_at": expires_at, "name": body.name.strip(), "scopes": scopes}

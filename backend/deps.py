@@ -6,7 +6,8 @@ from fastapi import Depends, HTTPException, Request
 from . import security
 from .service import AppState
 
-ALL_SCOPES = {"capture:write", "read", "admin"}
+ALL_SCOPES = {"capture:write", "read", "admin", "tags:read"}
+EXT_PREFIX = "/api/v1/extension/"
 
 
 @dataclass
@@ -15,6 +16,8 @@ class Principal:
     scopes: set  # token scopes: what a token may do inside its OWNER's library ("admin" = full access to that library)
     via: str  # "cookie" | "token"
     is_admin: bool = False  # server administrator (a property of the account, never of a token scope)
+    token_id: int | None = None
+    expires_at: str | None = None  # only extension-paired tokens expire
 
 
 def get_state(request: Request) -> AppState:
@@ -62,7 +65,9 @@ def principal(request: Request, state: AppState = Depends(get_state)) -> Princip
         u = state.repo.get_user(t["user_id"]) if t else None
         if not u or u["disabled"]:
             raise HTTPException(401, "invalid or revoked token")
-        return Principal(u["id"], set(t["scopes"].split(",")), "token", bool(u["is_admin"]))
+        if t["paired"] and not request.url.path.startswith(EXT_PREFIX):
+            raise HTTPException(403, "this token is limited to the browser extension API")
+        return Principal(u["id"], set(t["scopes"].split(",")), "token", bool(u["is_admin"]), t["id"], t["expires_at"])
     cookie = security.session_cookie(request)
     uid = state.repo.session_user(security.hash_token(cookie)) if cookie else None
     u = state.repo.get_user(uid) if uid else None
@@ -72,9 +77,17 @@ def principal(request: Request, state: AppState = Depends(get_state)) -> Princip
     return Principal(u["id"], set(ALL_SCOPES), "cookie", bool(u["is_admin"]))
 
 
-def require(scope: str):
-    def dep(p: Principal = Depends(principal)) -> Principal:
-        if "admin" not in p.scopes and scope not in p.scopes:
+def ext_principal(request: Request, state: AppState = Depends(get_state)) -> Principal:
+    """Extension endpoints: Bearer tokens only; cookies are never looked at."""
+    if not request.headers.get("authorization", "").lower().startswith("bearer "):
+        raise HTTPException(401, "bearer token required")
+    return principal(request, state)
+
+
+def require(scope: str, *alt: str, base=principal):
+    """Token needs `scope` (or one of `alt`); "admin" satisfies any."""
+    def dep(p: Principal = Depends(base)) -> Principal:
+        if "admin" not in p.scopes and not ({scope, *alt} & p.scopes):
             raise HTTPException(403, f"token lacks '{scope}' scope")
         return p
     return dep

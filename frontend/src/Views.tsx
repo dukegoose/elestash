@@ -154,6 +154,70 @@ function Connector({ name, title, footer, fields, extra }: {
 }
 const toList = (v: any): string[] => (Array.isArray(v) ? v : String(v ?? "").split(/[,\n]+/)).map((x) => String(x).trim()).filter(Boolean);
 
+function BrowserExtension() {
+  const toast = useToast();
+  const [name, setName] = useState(""), [tags, setTags] = useState(true), [code, setCode] = useState<{ code: string; expires_at: string } | null>(null);
+  const [left, setLeft] = useState(0), [busy, setBusy] = useState(false);
+  const [list, setList] = useState<Awaited<ReturnType<typeof api.tokens>>["tokens"]>([]);
+  const load = () => api.tokens().then((r) => setList(r.tokens.filter((t) => t.expires_at && !t.revoked_at))).catch(() => {});
+  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!code) return;
+    const tick = () => setLeft(Math.max(0, Math.round((Date.parse(code.expires_at) - Date.now()) / 1000)));
+    tick(); const t = setInterval(tick, 1000); return () => clearInterval(t);
+  }, [code]);
+  const create = async () => {
+    setBusy(true);
+    try { setCode(await api.extensionCode(name.trim(), tags ? ["capture:write", "tags:read"] : ["capture:write"])); }
+    catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  const perm = (label: string, scope: string, hint: string, on: boolean, set?: (v: boolean) => void) => (
+    <label className="flex items-start gap-3 border-b border-line px-4 py-3">
+      <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent)]" checked={on} disabled={!set || !!code} onChange={(e) => set?.(e.target.checked)} />
+      <span className="text-[15px]">{label} <code className="text-xs text-mute">{scope}</code><span className="block text-xs text-mute">{hint}</span></span>
+    </label>
+  );
+  const day = (d: string) => new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return (<>
+    <Group title="Browser extension" footer="Enter this code in the Save to Elestash extension along with this server's address. A code works once and expires after 10 minutes.">
+      <div className="border-b border-line p-4">
+        <label className="mb-1 block text-[15px]" htmlFor="ext-name">Device name</label>
+        <input id="ext-name" className="input" placeholder="Work laptop Firefox" value={name} maxLength={100} disabled={!!code} onChange={(e) => setName(e.target.value)} />
+      </div>
+      <div className="px-4 pt-3 text-[15px]">Permissions this code will grant</div>
+      {perm("Save captures", "capture:write", "Lets this browser save pages, selections, links, and images to your library.", true)}
+      {perm("Read your tags", "tags:read", "Lets the extension suggest your existing tags. It cannot read your items.", tags, setTags)}
+      <div className="p-4">
+        {code ? (
+          <div className="space-y-3">
+            <div className="rounded-xl bg-sunk p-3">
+              <code className="block text-xl font-semibold tracking-widest" aria-label="Pairing code">{code.code}</code>
+              <p className="mt-1 text-xs text-mute" role="timer">{left > 0 ? `Works once · expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "This code has expired. Make a new one."}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="btn" onClick={() => navigator.clipboard.writeText(code.code).then(() => toast({ msg: "Copied" }), () => toast({ msg: "Could not copy" }))}><Copy size={14} />Copy</button>
+              <button className="btn btn-primary" disabled={busy || !name.trim()} onClick={create}>New code</button>
+              <button className="btn" onClick={() => { setCode(null); setName(""); load(); }}>Done</button>
+            </div>
+          </div>
+        ) : <button className="btn btn-primary" disabled={busy || !name.trim()} onClick={create}>Create pairing code</button>}
+      </div>
+    </Group>
+    <Group title="Connected browsers" footer="Disconnecting a browser revokes its token.">
+      {list.length === 0 && <Empty>No browsers connected yet.</Empty>}
+      {list.map((t) => {
+        const expired = !!t.expires_at && Date.parse(t.expires_at) < Date.now();
+        return (
+          <Row key={t.id} label={t.name} hint={`${t.scopes.replace(/,/g, " · ")} · ${expired ? "Expired" : "Expires"} ${day(t.expires_at!)}`}>
+            <button className="btn btn-danger" onClick={() => confirm(`Disconnect "${t.name}"?`) && api.revokeToken(t.id).then(load).catch((e) => toast({ msg: errMsg(e) }))}>Disconnect</button>
+          </Row>
+        );
+      })}
+    </Group>
+  </>);
+}
+
 function Tokens() {
   const toast = useToast();
   const [list, setList] = useState<Awaited<ReturnType<typeof api.tokens>>["tokens"]>([]);
@@ -185,7 +249,7 @@ function Tokens() {
           </div>
         )}
       </div>
-      {list.filter((t) => !t.revoked_at).map((t) => (
+      {list.filter((t) => !t.revoked_at && !t.expires_at).map((t) => (
         <Row key={t.id} label={t.name} hint={t.scopes.replace(/,/g, " · ")}>
           <button className="btn btn-danger" onClick={() => confirm(`Revoke "${t.name}"?`) && api.revokeToken(t.id).then(load)}>Revoke</button>
         </Row>
@@ -401,6 +465,7 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
       <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
       {me && <Account me={me} />}
       {me && <ChatAccounts enabled={chat} />}
+      <BrowserExtension />
       <Tokens />
       {me?.is_admin && <>
       <Users />
