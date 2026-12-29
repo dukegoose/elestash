@@ -43,6 +43,9 @@ ELESTASH_DATA_DIR=./data uv run python -m backend.main   # port 27246
 - **Media**: faster-whisper transcription, yt-dlp video links (captions first, then audio → whisper; falls back to URL + `#needs-media`), PDF/text extraction, readable article archiving.
 - **Reminders**: "tomorrow at 3pm", "in 2 hours", "next monday"; delivered via Telegram/email when enabled.
 - **Trash**: deleted items stay 30 days, then are purged with their files.
+- **Themes and fonts**: Light, Dark, System, plus Ink, Navy, Cream and Paper themes, four system font stacks (no web fonts) and optional weekday names on dates. Extra themes, font and weekday choice are stored per device in the browser.
+- **Print / PDF**: the Print button prints everything matching the current filters (up to 500 items) as a Letter page, 4×6 index cards or an 80 mm receipt roll. Use "Save as PDF" in the browser print dialog.
+- **Help and tour**: a Help page in the sidebar, and a welcome tour on first visit that can be replayed from Settings or Help.
 - **Ask your library** (optional): any OpenAI-compatible endpoint (hosted or local, e.g. Ollama). Items marked `local_only` are never sent. No silent fallback to another provider; calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
 
 ## Multiple users

@@ -10,6 +10,13 @@
   --chrome: rgba(28,28,30,0.78); --ink: #F5F5F7; --mute: #98989D; --accent: #0A84FF;
   --shadow: none; color-scheme: dark;
 }
+[data-palette="ink"] { --canvas: #000; --card: #0B0B0C; --sunk: #17171A; --ink: #EDEDED; --mute: #8E8E93; --accent: #8FA8FF; --chrome: rgba(11,11,12,0.78); }
+[data-palette="navy"] { --canvas: #0B1426; --card: #122039; --sunk: #1B2D4D; --ink: #E6ECF7; --mute: #8FA3C4; --accent: #5AA9FF; --chrome: rgba(18,32,57,0.78); }
+[data-palette="cream"] { --canvas: #F6F0E1; --card: #FFFBF0; --sunk: #EFE6D0; --ink: #3B3226; --mute: #7A6E5C; --accent: #A8570F; --line: rgba(59,50,38,0.14); --chrome: rgba(255,251,240,0.78); }
+[data-palette="paper"] { --canvas: #FAFAF7; --card: #FFFFFF; --sunk: #F0EFEA; --ink: #222; --mute: #6B6B66; --accent: #2F6F5E; --chrome: rgba(255,255,255,0.78); }
+html[data-font="serif"] body { font-family: ui-serif, Georgia, "Times New Roman", serif; }
+html[data-font="mono"] body { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+html[data-font="rounded"] body { font-family: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", "Segoe UI", system-ui, sans-serif; }
 @theme inline {
   --color-canvas: var(--canvas); --color-card: var(--card); --color-sunk: var(--sunk);
   --color-line: var(--line); --color-chrome: var(--chrome); --color-ink: var(--ink);
@@ -45,3 +52,19 @@ h1, h2, h3 { letter-spacing: -0.022em; }
 .tag-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; }
 @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
 .hide-scroll { scrollbar-width: none; } .hide-scroll::-webkit-scrollbar { display: none; }
+
+/* ---- print: #print-root is rendered only while printing; named @page sizes pick the paper ---- */
+#print-root { display: none; }
+@page letter { size: letter; margin: 14mm; }
+@page cards { size: 6in 4in; margin: 6mm; }
+@page receipt { size: 80mm auto; margin: 3mm; }
+@media print {
+  html, body, #root { height: auto !important; background: #fff !important; }
+  body.printing #root { display: none !important; }
+  body.printing #print-root { display: block; color: #000; font: 12pt/1.4 system-ui, sans-serif; }
+  .pr-item { break-inside: avoid; border-bottom: 1px solid #bbb; padding: 0 0 8px; margin-bottom: 10px; }
+  .pr-item h2 { font-weight: 700; font-size: 13pt; margin: 0 0 2px; } .pr-item p { margin: 2px 0; white-space: pre-wrap; } .pr-meta { font-size: 9pt; color: #444; }
+  .pr-letter { page: letter; }
+  .pr-cards { page: cards; } .pr-cards .pr-item { break-after: page; border: 0; margin: 0; padding: 0; min-height: 3.6in; }
+  .pr-receipt { page: receipt; font-size: 9pt !important; } .pr-receipt .pr-item h2 { font-size: 10pt; } .pr-receipt .pr-item { border-bottom: 1px dashed #000; }
+}

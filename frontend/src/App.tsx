@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
 import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
 import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
@@ -9,9 +9,10 @@ import { Drawer } from "./Drawer";
 import { BulkBar } from "./Bulk";
 import { ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, useLocal, type Theme } from "./util";
+import { HelpView, PrintButton, Tour } from "./Extras";
 import { AskView, RemindersView, SettingsView } from "./Views";
 
-type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings";
+type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
 const NAV: [View, string, typeof Inbox][] = [
   ["all", "All Items", Inbox], ["pinned", "Pinned", Pin], ["reminders", "Reminders", Bell],
   ["archived", "Archived", Archive], ["trash", "Trash", Trash2], ["notag", "No Tag", TagIcon],
@@ -56,6 +57,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
   const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
+  const [tour, setTour] = useState(() => localStorage.getItem("tourSeen") !== "1");
+  const closeTour = () => { localStorage.setItem("tourSeen", "1"); setTour(false); };
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
@@ -65,7 +68,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   // Apply server-side theme/density once; local choice already painted by the inline script.
   useEffect(() => {
     api.settings().then((s) => {
-      if (s.theme) applyTheme(s.theme as Theme);
+      if (s.theme) applyTheme(s.theme as Theme, true);
       if (s.preferences?.density) setDensityL(s.preferences.density);
     }).catch(() => {});
   }, []);
@@ -77,7 +80,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const badRange = !!start && !!end && end < start;
   const tag = sel.join(","); // stable dependency key
   const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash", page: page ?? undefined };
-  const isFeed = !["reminders", "ask", "settings"].includes(view);
+  const isFeed = !["reminders", "ask", "settings", "help"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
     ctl.current?.abort();
@@ -175,7 +178,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
 
   const shown = sort === "old" ? [...items].reverse() : items;
-  const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
+  const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings", help: "Help" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
@@ -196,6 +199,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div className="flex h-full">
+      {tour && <Tour onClose={closeTour} />}
       {/* Sidebar (desktop) */}
       <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
         <div className="flex items-center gap-2 px-5 pb-3 pt-5">
@@ -204,6 +208,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
           {NAV.map(([v, l, I]) => navBtn(v, l, I))}
           {navBtn("ask", "Ask Your Library", Sparkles)}
+          {navBtn("help", "Help", CircleHelp)}
           <div className="flex items-center justify-between px-3 pb-1 pt-5 text-xs font-medium uppercase tracking-wide text-mute">
             Hashtags
             <span>
@@ -261,6 +266,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 <Select label="Source" value={source} set={setSource} opts={SOURCES} />
                 <DateRange start={start} end={end} setStart={setStart} setEnd={setEnd} bad={badRange} />
                 <span className="ml-auto flex shrink-0 gap-2">
+                  <PrintButton filter={filter} q={dq} reverse={sort === "old"} />
                   <LayoutSwitch value={layout} onChange={setLayout} />
                   <button className="btn !min-h-8" aria-pressed={selecting} onClick={() => (selecting ? exitSelect() : setSelecting(true))}><CheckSquare size={14} />Select</button>
                   <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
@@ -279,7 +285,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
             {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
             {view === "ask" && <AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} />}
-            {view === "settings" && <SettingsView density={density} setDensity={setDensity} />}
+            {view === "settings" && <SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} />}
+            {view === "help" && <HelpView onTour={() => setTour(true)} />}
             {isFeed && (
               <>
                 {sel.length > 0 && (

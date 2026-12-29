@@ -3,7 +3,7 @@ import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
 import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
-import { errMsg, when } from "./util";
+import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, when, wantsWeekday } from "./util";
 
 // ---------------- Reminders ----------------
 export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => void; onCount: (n: number) => void }) {
@@ -316,7 +316,24 @@ function Users() {
   );
 }
 
-export function SettingsView({ density, setDensity }: { density: string; setDensity: (d: string) => void }) {
+function AppearanceExtras() {
+  const [pal, setPal] = useState(getPalette()), [font, setF] = useState(getFont()), [wd, setWd] = useState(wantsWeekday());
+  return (<>
+    <Row label="Extra theme" hint="This device only">
+      <select className={field + " cursor-pointer"} aria-label="Extra theme" value={pal} onChange={(e) => { setPal(e.target.value); setPalette(e.target.value); }}>
+        <option value="">None</option>{Object.entries(PALETTES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+      </select>
+    </Row>
+    <Row label="Font">
+      <select className={field + " cursor-pointer"} aria-label="Font" value={font} onChange={(e) => { setF(e.target.value); setFont(e.target.value); }}>
+        {Object.entries(FONTS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+    </Row>
+    <Row label="Weekday names on dates"><Switch on={wd} label="Weekday names on dates" onChange={(v) => { setWd(v); localStorage.setItem("weekday", v ? "1" : "0"); }} /></Row>
+  </>);
+}
+
+export function SettingsView({ density, setDensity, onTour }: { density: string; setDensity: (d: string) => void; onTour: () => void }) {
   const toast = useToast();
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
   useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
@@ -331,6 +348,7 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
     <div className="space-y-7 pb-8">
       <Group title="General">
         <Row label="Appearance"><ThemeSwitch /></Row>
+        <AppearanceExtras />
         <Row label="Timezone">
           <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
             onChange={(e) => { setTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
@@ -345,6 +363,7 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           </div>
         </Row>
       </Group>
+      <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
       {me && <Account me={me} />}
       {me && <ChatAccounts enabled={chat} />}
       <Tokens />

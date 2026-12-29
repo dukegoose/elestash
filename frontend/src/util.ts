@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 
+export const wantsWeekday = () => localStorage.getItem("weekday") === "1";
 export const ago = (iso: string) => {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return "Just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return new Date(iso).toLocaleDateString(undefined, { ...(wantsWeekday() && { weekday: "short" }), month: "short", day: "numeric", year: "numeric" });
 };
-export const exact = (iso: string) => new Date(iso).toLocaleString();
+export const exact = (iso: string) => new Date(iso).toLocaleString(undefined, wantsWeekday() ? { weekday: "short", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" } : undefined);
 export const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 export const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
@@ -47,11 +48,27 @@ export function useLocal<T>(key: string, init: T) {
 }
 
 // ---- theme ----
+// Light/dark/system sync to the server. Extra palettes, fonts and weekday names are per-device (localStorage only).
 export type Theme = "light" | "dark" | "system";
+export const PALETTES: Record<string, { label: string; dark: boolean }> = {
+  ink: { label: "Ink", dark: true }, navy: { label: "Navy", dark: true }, cream: { label: "Cream", dark: false }, paper: { label: "Paper", dark: false },
+};
+export const FONTS: Record<string, string> = { sans: "Sans", serif: "Serif", mono: "Mono", rounded: "Rounded" };
 export const getTheme = () => (localStorage.getItem("theme") as Theme) || "system";
-export function applyTheme(t: Theme) {
-  localStorage.setItem("theme", t);
-  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.classList.toggle("dark", dark);
+export const getPalette = () => { const p = localStorage.getItem("palette") || ""; return p in PALETTES ? p : ""; };
+export const getFont = () => { const f = localStorage.getItem("font") || "sans"; return f in FONTS ? f : "sans"; };
+export function paint() {
+  const p = getPalette(), t = getTheme(), el = document.documentElement;
+  const dark = p ? PALETTES[p].dark : t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  el.classList.toggle("dark", dark);
+  p ? el.setAttribute("data-palette", p) : el.removeAttribute("data-palette");
+  el.setAttribute("data-font", getFont());
 }
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(getTheme()));
+export function applyTheme(t: Theme, keepPalette = false) {
+  localStorage.setItem("theme", t);
+  if (!keepPalette) localStorage.removeItem("palette"); // picking Light/Dark/System leaves any extra palette
+  paint();
+}
+export const setPalette = (p: string) => { p ? localStorage.setItem("palette", p) : localStorage.removeItem("palette"); paint(); };
+export const setFont = (f: string) => { localStorage.setItem("font", f); paint(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paint);
