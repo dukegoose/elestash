@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("./data")
     secret_key: str = ""
-    port: int = 8787
+    port: int = 27246
     host: str = "0.0.0.0"
     max_upload_mb: int = 100
     whisper_model: str = "base"

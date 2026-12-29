@@ -35,7 +35,7 @@ The Elestash image lives on GitHub (ghcr.io) and is **private**, so Portainer ne
 1. In Portainer, pick your unRaid environment, then **Stacks → Add stack**.
 2. Name it `elestash`. Choose **Web editor**.
 3. Open the file `portainer-stack.yml` from this repo, copy all of it, and paste it into the editor. It already points at `ghcr.io/dukegoose/elestash:latest` and at `/mnt/user/appdata/elestash`.
-4. (Optional) Under **Environment variables**, add `ELESTASH_SECRET_KEY` with a long random value. Leave it out and Elestash makes one and stores it in the data folder. Other settings (`ELESTASH_MAX_UPLOAD_MB`, `ELESTASH_WHISPER_MODEL`, …) have good defaults.
+4. (Optional) Under **Environment variables**, add `ELESTASH_SECRET_KEY` with a long random value. Leave it out and Elestash makes one and stores it in the data folder. Other settings (`ELESTASH_MAX_UPLOAD_MB`, `ELESTASH_WHISPER_MODEL`, …) have good defaults. To use a different host port than 27246, add `ELESTASH_HOST_PORT` here.
 5. If Portainer asks for a registry (for example "Registry" or "Use authentication when pulling"), pick the **ghcr.io** one you made in Part 2.
 6. Click **Deploy the stack**.
 7. Wait a minute. In **Containers**, `elestash` should turn **running** and then **healthy**.
@@ -44,7 +44,7 @@ The first time you search or transcribe, Elestash downloads its search and speec
 
 ## Part 4: Create your account
 
-1. In a browser, open `http://<unraid-ip>:8787` (for example `http://192.168.1.50:8787`).
+1. In a browser, open `http://<unraid-ip>:27246` (for example `http://192.168.1.50:27246`).
 2. The first-run screen asks you to create the admin account. Choose a username and a password of at least 10 characters.
 3. That screen only appears once. After this, everyone has to sign in.
 
@@ -78,10 +78,10 @@ Items you mark **Local only** are never sent to the AI provider.
 
 ## Part 6: HTTPS (do this if you will use it away from home)
 
-Do not expose port 8787 directly to the internet. Pick one:
-- **Cloudflare Tunnel**: run the `cloudflared` container on the same Docker network and point a public hostname at `http://elestash:8787`.
-- **Tailscale**: install it on the unRaid server, then run `tailscale serve --bg 8787`. You get a private `https://…ts.net` address.
-- **Nginx Proxy Manager**: add a Proxy Host that forwards to `<unraid-ip>:8787`, turn on SSL (Let's Encrypt), and under Advanced add `client_max_body_size 110m;` so uploads work.
+Do not expose port 27246 directly to the internet. Pick one:
+- **Cloudflare Tunnel**: run the `cloudflared` container on the same Docker network and point a public hostname at `http://elestash:27246`.
+- **Tailscale**: install it on the unRaid server, then run `tailscale serve --bg 27246`. You get a private `https://…ts.net` address.
+- **Nginx Proxy Manager**: add a Proxy Host that forwards to `<unraid-ip>:27246`, turn on SSL (Let's Encrypt), and under Advanced add `client_max_body_size 110m;` so uploads work.
 
 Once HTTPS works, edit the stack and set the environment variable `ELESTASH_COOKIE_SECURE` to `true`, then update the stack.
 
@@ -107,4 +107,4 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 - **Container is "unhealthy" or keeps restarting**: open **Containers → elestash → Logs** and read the last lines. Most often it is one of the two items below.
 - **"Permission denied" writing `/data`**: the folder is not owned by 1000:1000. Run `chown -R 1000:1000 /mnt/user/appdata/elestash` in the unRaid terminal, then restart the container.
 - **"unauthorized" or "denied" when pulling the image**: the registry login is wrong. Check Part 2: the username is your GitHub username, the token has `read:packages`, has not expired, and the stack uses the ghcr.io registry. Fix it under **Registries**, then deploy again.
-- **Page does not load**: check the container is running and nothing else uses port 8787.
+- **Page does not load**: check the container is running and nothing else uses port 27246.

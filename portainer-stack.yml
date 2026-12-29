@@ -8,7 +8,7 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      - "${ELESTASH_HOST_PORT:-27246}:27246"
     environment:
       ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}            # SECRET. Blank = auto-generate into the data folder.
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}

@@ -12,7 +12,7 @@ services:
       - path: .env
         required: false
     ports:
-      - "8787:8787"
+      - "${ELESTASH_HOST_PORT:-27246}:27246"
     volumes:
       - elestash_data:/data   # named volume: Docker creates it with the right owner
 

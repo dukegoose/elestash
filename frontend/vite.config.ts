@@ -5,5 +5,5 @@ import tailwindcss from "@tailwindcss/vite";
 // Dev: proxy keeps the browser Origin == Host, which backend CSRF check requires.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  server: { proxy: { "/api": "http://127.0.0.1:8787", "/health": "http://127.0.0.1:8787" } },
+  server: { proxy: { "/api": "http://127.0.0.1:27246", "/health": "http://127.0.0.1:27246" } },
 });

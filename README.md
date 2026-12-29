@@ -10,8 +10,10 @@ Self-hosted, local-first searchable capture: notes, checklists, links, photos, v
 
 ```bash
 cp .env.example .env
-docker compose up -d --build      # http://localhost:8787
+docker compose up -d --build      # http://localhost:27246
 ```
+
+To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
 
 First visit: create the admin account on the setup screen (it only appears once). See [docs/PORTAINER.md](docs/PORTAINER.md) for unRaid/Portainer, HTTPS, connectors and backups, and [docs/IOS_SHORTCUT.md](docs/IOS_SHORTCUT.md) for the iOS share sheet.
 
@@ -21,7 +23,7 @@ Development:
 uv sync
 uv run pytest -v
 cd frontend && npm install && npm run build   # outputs frontend/dist, served by the backend
-ELESTASH_DATA_DIR=./data uv run python -m backend.main   # port 8787
+ELESTASH_DATA_DIR=./data uv run python -m backend.main   # port 27246
 ```
 
 ## Features
