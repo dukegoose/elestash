@@ -73,23 +73,28 @@ def to_iso(dt: datetime) -> str:
 
 
 def deliver_due(state, send_telegram=None) -> int:
-    """Mark due reminders 'fired' and push them via enabled channels. Returns count fired."""
+    """Mark due reminders 'fired' and push them via enabled channels. Each reminder goes only to its OWNER:
+    their mapped Telegram ids, and email only to an address that belongs to them (for the administrator the
+    configured notify address; for anyone else their mapped email address). Returns count fired."""
     from .service import connector_config
     now = to_iso(datetime.now(UTC))
-    due = state.repo.due_reminders(now)
+    due = state.repo.due_reminders(now)  # disabled users' reminders stay pending
+    tg, mail = connector_config(state, "telegram"), connector_config(state, "imap")
     for r in due:
         text = f"⏰ Reminder: {r['title'] or 'Elestash item #' + str(r['item_id'])}"
-        tg, mail = connector_config(state, "telegram"), connector_config(state, "imap")
+        owner = state.repo.get_user(r["user_id"])
+        maps = state.repo.mappings(r["user_id"])
         if tg.get("enabled") and send_telegram:
-            for uid in tg.get("allowed_user_ids", []):
+            for chat_id in maps["telegram"]:
                 try:
-                    send_telegram(uid, text)
+                    send_telegram(int(chat_id), text)
                 except Exception:
                     log.warning("telegram reminder delivery failed")
-        if mail.get("enabled") and mail.get("smtp_host") and mail.get("notify_to"):
+        to = [mail.get("notify_to")] if owner["is_admin"] else maps["email"]
+        if mail.get("enabled") and mail.get("smtp_host") and any(to):
             try:
                 msg = EmailMessage()
-                msg["Subject"], msg["From"], msg["To"] = text, mail.get("username", ""), mail["notify_to"]
+                msg["Subject"], msg["From"], msg["To"] = text, mail.get("username", ""), ", ".join(t for t in to if t)
                 msg.set_content(text)
                 with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
                     s.starttls()
@@ -97,7 +102,7 @@ def deliver_due(state, send_telegram=None) -> int:
                     s.send_message(msg)
             except Exception:
                 log.warning("email reminder delivery failed")
-        state.repo.update_reminder(r["id"], status="fired", delivered_at=now)
+        state.repo.update_reminder(r["user_id"], r["id"], status="fired", delivered_at=now)
     return len(due)
 
 

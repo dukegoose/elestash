@@ -95,7 +95,7 @@ def test_trash_restore_and_purge(client, cap, state):
     # 30-day auto purge removes the row and the file on disk
     client.delete(f"/api/v1/items/{f['id']}")
     state.repo.x("UPDATE items SET deleted_at='2020-01-01T00:00:00+00:00' WHERE id=?", f["id"])
-    state.repo.soft_delete(a["id"])
+    state.repo.soft_delete(1, a["id"])
     state.purge_trash()
     assert client.get(f"/api/v1/items/{f['id']}").status_code == 404
     assert client.get(f"/api/v1/items/{a['id']}").status_code == 200  # recent trash survives

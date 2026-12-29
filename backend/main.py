@@ -13,7 +13,7 @@ from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
 from .media import Transcriber
 from .reminders import scheduler_loop
-from .routes import ai, auth, health, items, reminders, settings, tags
+from .routes import ai, auth, health, items, reminders, settings, tags, users
 from .search import Embedder
 from .service import AppState
 from .worker import Worker
@@ -27,6 +27,8 @@ class SecurityHeaders(BaseHTTPMiddleware):
         r.headers.setdefault("X-Content-Type-Options", "nosniff")
         r.headers.setdefault("X-Frame-Options", "DENY")
         r.headers.setdefault("Referrer-Policy", "same-origin")
+        if request.url.path.startswith("/api/"):  # per-user data must never sit in a shared browser/proxy cache
+            r.headers["Cache-Control"] = "private, no-store"
         return r
 
 
@@ -60,7 +62,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
     app = FastAPI(title="Elestash", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.cap = state
     app.add_middleware(SecurityHeaders)
-    for m in (health, auth, items, tags, reminders, settings, ai):
+    for m in (health, auth, users, items, tags, reminders, settings, ai):
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():

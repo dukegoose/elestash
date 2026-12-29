@@ -196,12 +196,12 @@ def test_async_worker_pipeline(app):
                 break
             time.sleep(0.1)
         assert it["processing_status"] == "ready"
-        assert app.state.cap.repo.get_item(it["id"]) and app.state.cap.repo.embedding_rows({})
+        assert app.state.cap.repo.get_item(it["user_id"], it["id"]) and app.state.cap.repo.embedding_rows(it["user_id"], {})
 
 
 def test_health_and_spa(client, anon, app, tmp_path, monkeypatch):
     h = anon.get("/health").json()
-    assert h["status"] == "ok" and h["version"] and "items" in h["counts"] and "embedding" in h["models"]
+    assert h["status"] == "ok" and h["version"] and "embedding" in h["models"]
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<html>spa</html>")

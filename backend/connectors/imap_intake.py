@@ -67,17 +67,21 @@ def parse_email(raw: bytes, allowlist: list[str]) -> ParsedEmail | None:
     return ParsedEmail(parseaddr(msg["From"])[1].lower(), (msg.get("Subject") or "").strip(), clean_body(body), atts)
 
 
-def ingest(state, raw: bytes, allowlist: list[str]) -> list[int] | None:
-    """Capture one email (body item + one linked item per attachment). Returns item ids, or None if rejected."""
-    p = parse_email(raw, allowlist)
+def ingest(state, raw: bytes) -> list[int] | None:
+    """Capture one email into the library of the user mapped to its sender (body item + one linked item per
+    attachment). Returns item ids, or None if the sender is unmapped/disabled or fails the checks."""
+    sender = parseaddr(email.message_from_bytes(raw, policy=policy.default).get("From", ""))[1].lower()
+    owner = state.repo.mapped_user("email", sender) if sender else None
+    p = parse_email(raw, [sender]) if owner else None
     if not p:
         return None
-    main = capture_item(state, text=p.body, title=p.title or "(no subject)", source="email", kind="note" if p.body else None) \
+    uid = owner["id"]
+    main = capture_item(state, uid, text=p.body, title=p.title or "(no subject)", source="email", kind="note" if p.body else None) \
         if (p.body or p.title) else None
     ids = [main["id"]] if main else []
     for name, mime, data in p.attachments:
         try:
-            it = capture_item(state, files=[(name, mime, io.BytesIO(data))], source="email",
+            it = capture_item(state, uid, files=[(name, mime, io.BytesIO(data))], source="email",
                               parent_id=main["id"] if main else None)
             ids.append(it["id"])
         except (security.UploadError, ValueError) as e:
@@ -96,7 +100,7 @@ def poll_once(state) -> int:
         for num in data[0].split():
             _, parts = M.fetch(num, "(BODY.PEEK[])")
             raw = parts[0][1]
-            if ingest(state, raw, cfg["allowed_senders"]) is not None:
+            if ingest(state, raw) is not None:
                 n += 1
             M.store(num, "+FLAGS", "\\Seen")  # disallowed senders are marked seen too, never captured
     finally:
@@ -123,7 +127,7 @@ class ImapConnector:
     async def _loop(self):
         while True:
             cfg = connector_config(self.state, "imap")  # re-read each cycle so settings changes apply live
-            if cfg["enabled"] and cfg["host"] and cfg["allowed_senders"]:
+            if cfg["enabled"] and cfg["host"] and self.state.repo.has_mappings("email"):
                 try:
                     await asyncio.to_thread(poll_once, self.state)
                 except Exception as e:

@@ -15,18 +15,18 @@ router = APIRouter(prefix="/api/v1", tags=["items"])
 INLINE = ("image/", "audio/", "video/", "application/pdf", "text/plain")
 
 
-def user_tz(state) -> str:
-    return (state.repo.kv_get("user:prefs", {}) or {}).get("timezone", "UTC")
+def user_tz(state, uid) -> str:
+    return state.repo.prefs(uid).get("timezone", "UTC")
 
 
-def _item_or_404(state, iid):
-    it = state.repo.get_item(iid)
+def _item_or_404(state, uid, iid):
+    it = state.repo.get_item(uid, iid)
     if not it:
         raise HTTPException(404, "item not found")
     return it
 
 
-def _reembed(state, iid, sync):
+def _reembed(state, iid, sync):  # iid already verified as the caller's
     if sync:
         from ..worker import process_item
         process_item(state, iid, embed_only=True)
@@ -60,10 +60,10 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
                 local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[])
 
 
-async def _capture(request: Request, sync: bool, state: AppState):
+async def _capture(request: Request, sync: bool, state: AppState, uid: int):
     args = await _parse_capture(request, state)
     try:
-        return await run_in_threadpool(lambda: capture_item(state, sync=sync, **args))
+        return await run_in_threadpool(lambda: capture_item(state, uid, sync=sync, **args))
     except security.UploadError as e:
         raise HTTPException(e.status, str(e))
     except ValueError as e:
@@ -73,13 +73,13 @@ async def _capture(request: Request, sync: bool, state: AppState):
 @router.post("/capture", status_code=201)
 async def capture(request: Request, sync: bool = False, p: Principal = Depends(require("capture:write")),
                   state: AppState = Depends(get_state)):
-    return await _capture(request, sync, state)
+    return await _capture(request, sync, state, p.user_id)
 
 
 @router.post("/items", status_code=201)
 async def create_item(request: Request, sync: bool = False, p: Principal = Depends(require("admin")),
                       state: AppState = Depends(get_state)):
-    return await _capture(request, sync, state)
+    return await _capture(request, sync, state, p.user_id)
 
 
 # ---------- list / search ----------
@@ -93,19 +93,19 @@ def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned
     f = dict(tag=tag.lower().lstrip("#") if tag else None, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
              trash=trash, kind=kind, source=source)
     if phrase:
-        rng = search.date_range(phrase, tz=user_tz(state))
+        rng = search.date_range(phrase, tz=user_tz(state, p.user_id))
         if not rng:
             raise HTTPException(422, f"unknown date phrase '{phrase}'")
         f["start"], f["end"] = rng
     if q.strip():
-        ids = search.hybrid_search(state.repo, state.embedder, q, f, limit, offset)
-        return {"items": state.repo.items_by_ids(ids)}
-    return {"items": state.repo.list_items(f, limit, offset)}
+        ids = search.hybrid_search(state.repo, state.embedder, p.user_id, q, f, limit, offset)
+        return {"items": state.repo.items_by_ids(p.user_id, ids)}
+    return {"items": state.repo.list_items(p.user_id, f, limit, offset)}
 
 
 @router.get("/items/{iid}")
 def get_item(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
-    return _item_or_404(state, iid)
+    return _item_or_404(state, p.user_id, iid)
 
 
 class ItemPatch(BaseModel):
@@ -121,44 +121,44 @@ class ItemPatch(BaseModel):
 @router.patch("/items/{iid}")
 def patch_item(iid: int, body: ItemPatch, sync: bool = False, p: Principal = Depends(require("admin")),
                state: AppState = Depends(get_state)):
-    it = _item_or_404(state, iid)
+    it = _item_or_404(state, p.user_id, iid)
     fields = body.model_dump(exclude_unset=True, exclude={"tags"})
     if "body" in fields and it["kind"] == "checklist":
         raise HTTPException(422, "edit checklist rows via /checklist, or convert to a note first")
     if any(v is None for v in fields.values()):
         raise HTTPException(422, "null not allowed")
-    state.repo.update_item(iid, **fields)
+    state.repo.update_item(p.user_id, iid, **fields)
     if body.tags is not None or "body" in fields or "title" in fields:
         text = f"{fields.get('title', it['title'])} {fields.get('body', it['body'])}"
-        manual = (body.tags if body.tags is not None else state.repo.manual_tags(iid))
+        manual = (body.tags if body.tags is not None else state.repo.manual_tags(p.user_id, iid))
         try:
-            state.repo.set_item_tags(iid, [*manual, *extract_hashtags(text)], auto=False)
+            state.repo.set_item_tags(p.user_id, iid, [*manual, *extract_hashtags(text)], auto=False)
         except ValueError as e:
             raise HTTPException(422, str(e))
     if {"title", "body"} & fields.keys() or body.tags is not None:
         _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 # ---------- trash ----------
 @router.delete("/items/{iid}")
 def delete_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    if not state.repo.soft_delete(iid):
+    if not state.repo.soft_delete(p.user_id, iid):
         raise HTTPException(404, "item not found")
     return {"ok": True, "purged_after_days": 30}
 
 
 @router.post("/items/{iid}/restore")
 def restore_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    if not state.repo.restore(iid):
+    if not state.repo.restore(p.user_id, iid):
         raise HTTPException(404, "item not in trash")
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 @router.delete("/items/{iid}/permanent")
 def permanent_delete(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    _item_or_404(state, iid)
-    state.hard_delete([iid])
+    _item_or_404(state, p.user_id, iid)
+    state.hard_delete(p.user_id, [iid])
     return {"ok": True}
 
 
@@ -168,8 +168,8 @@ class CheckIn(BaseModel):
     done: bool | None = None
 
 
-def _checklist_item(state, iid):
-    it = _item_or_404(state, iid)
+def _checklist_item(state, uid, iid):
+    it = _item_or_404(state, uid, iid)
     if it["kind"] != "checklist":
         raise HTTPException(422, "item is not a checklist")
     return it
@@ -177,39 +177,39 @@ def _checklist_item(state, iid):
 
 @router.post("/items/{iid}/checklist", status_code=201)
 def add_check(iid: int, body: CheckIn, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    _checklist_item(state, iid)
+    _checklist_item(state, p.user_id, iid)
     if not body.text:
         raise HTTPException(422, "text required")
-    state.repo.add_check(iid, body.text)
+    state.repo.add_check(p.user_id, iid, body.text)
     _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 @router.patch("/items/{iid}/checklist/{cid}")
 def edit_check(iid: int, cid: int, body: CheckIn, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    _checklist_item(state, iid)
-    if not state.repo.update_check(iid, cid, text=body.text, done=body.done):
+    _checklist_item(state, p.user_id, iid)
+    if not state.repo.update_check(p.user_id, iid, cid, text=body.text, done=body.done):
         raise HTTPException(404, "checklist row not found")
     _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 @router.post("/items/{iid}/checklist/{cid}/toggle")
 def toggle_check(iid: int, cid: int, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    _checklist_item(state, iid)
-    if not state.repo.update_check(iid, cid, toggle=True):
+    _checklist_item(state, p.user_id, iid)
+    if not state.repo.update_check(p.user_id, iid, cid, toggle=True):
         raise HTTPException(404, "checklist row not found")
     _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 @router.delete("/items/{iid}/checklist/{cid}")
 def delete_check(iid: int, cid: int, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    _checklist_item(state, iid)
-    if not state.repo.delete_check(iid, cid):
+    _checklist_item(state, p.user_id, iid)
+    if not state.repo.delete_check(p.user_id, iid, cid):
         raise HTTPException(404, "checklist row not found")
     _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 class Convert(BaseModel):
@@ -219,33 +219,33 @@ class Convert(BaseModel):
 @router.post("/items/{iid}/convert")
 def convert(iid: int, body: Convert, sync: bool = False, p: Principal = Depends(require("admin")),
             state: AppState = Depends(get_state)):
-    it = _item_or_404(state, iid)
+    it = _item_or_404(state, p.user_id, iid)
     if it["kind"] == body.to:
         return it
     if body.to == "checklist":
         if it["kind"] != "note":
             raise HTTPException(422, "only notes can become checklists")
         rows = parse_checklist(it["body"], force=True) or []
-        state.repo.replace_checklist(iid, [r[0] for r in rows])
-        for row, (_, done) in zip(state.repo.checklist(iid), rows):
+        state.repo.replace_checklist(p.user_id, iid, [r[0] for r in rows])
+        for row, (_, done) in zip(state.repo.checklist(p.user_id, iid), rows):
             if done:
-                state.repo.update_check(iid, row["id"], done=True)
-        state.repo.update_item(iid, kind="checklist", body="")
+                state.repo.update_check(p.user_id, iid, row["id"], done=True)
+        state.repo.update_item(p.user_id, iid, kind="checklist", body="")
     else:
         if it["kind"] != "checklist":
             raise HTTPException(422, "only checklists can become notes")
         body_txt = "\n".join(f"- {'[x] ' if c['done'] else ''}{c['text']}" for c in it["checklist"])
-        state.repo.replace_checklist(iid, [])
-        state.repo.update_item(iid, kind="note", body=body_txt)
-    sync_auto_tags(state.repo, iid)
+        state.repo.replace_checklist(p.user_id, iid, [])
+        state.repo.update_item(p.user_id, iid, kind="note", body=body_txt)
+    sync_auto_tags(state.repo, p.user_id, iid)
     _reembed(state, iid, sync)
-    return state.repo.get_item(iid)
+    return state.repo.get_item(p.user_id, iid)
 
 
 # ---------- media ----------
 @router.get("/media/{asset_id}")
 def get_media(asset_id: str, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
-    a = state.repo.get_asset(asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
+    a = state.repo.get_asset(p.user_id, asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
     path = state.settings.upload_dir / a["stored_name"] if a else None
     if not a or not path.is_file():
         raise HTTPException(404, "not found")

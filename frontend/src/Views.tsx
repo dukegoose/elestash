@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
-import { api, type Item, type Reminder } from "./api";
+import { api, type Item, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { errMsg, when } from "./util";
@@ -47,7 +47,10 @@ export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => voi
 export function AskView({ goSettings, onOpen, density }: { goSettings: () => void; onOpen: (id: number) => void; density: string }) {
   const [enabled, setEnabled] = useState<boolean | null>(null), [q, setQ] = useState(""), [busy, setBusy] = useState(false);
   const [res, setRes] = useState<{ answer: string; cited: Item[] } | null>(null), [err, setErr] = useState("");
-  useEffect(() => { api.settings().then((s) => setEnabled(!!s.connectors.ai.enabled)).catch(() => setEnabled(false)); }, []);
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => {
+    Promise.all([api.settings(), api.me()]).then(([s, m]) => { setEnabled(!!s.ai_enabled); setAdmin(m.is_admin); }).catch(() => setEnabled(false));
+  }, []);
   const ask = async () => {
     if (!q.trim() || busy) return;
     setBusy(true); setErr(""); setRes(null);
@@ -64,7 +67,8 @@ export function AskView({ goSettings, onOpen, density }: { goSettings: () => voi
       <Sparkles className="mx-auto mb-3 text-mute" />
       <h2 className="text-lg font-semibold">Ask Your Library is off</h2>
       <p className="mx-auto mt-1 max-w-sm text-sm text-mute">Elestash is local-first. Your library is only sent to an AI provider if you turn one on, and items marked Local only are never sent.</p>
-      <button className="btn btn-primary mt-4 !min-h-11" onClick={goSettings}>Open Settings</button>
+      {admin ? <button className="btn btn-primary mt-4 !min-h-11" onClick={goSettings}>Open Settings</button>
+        : <p className="mt-3 text-sm text-mute">Ask your administrator to turn it on.</p>}
     </div>
   );
   return (
@@ -107,7 +111,7 @@ function Connector({ name, title, footer, fields, extra }: {
 }) {
   const toast = useToast();
   const [c, setC] = useState<Conn | null>(null), [secrets, setSecrets] = useState<Conn>({}), [busy, setBusy] = useState(false);
-  useEffect(() => { api.settings().then((s) => setC(s.connectors[name])).catch(() => {}); }, [name]);
+  useEffect(() => { api.settings().then((s) => setC(s.connectors?.[name] ?? null)).catch(() => {}); }, [name]);
   if (!c) return null;
   const set = (k: string, v: any) => setC({ ...c, [k]: v });
   const save = async () => {
@@ -115,7 +119,7 @@ function Connector({ name, title, footer, fields, extra }: {
     const body: Conn = {};
     for (const f of fields) {
       if (f.type === "secret") { if (secrets[f.key]) body[f.key] = secrets[f.key]; }
-      else if (f.type === "list") body[f.key] = name === "telegram" ? toIds(c[f.key]) : toList(c[f.key]);
+      else if (f.type === "list") body[f.key] = toList(c[f.key]);
       else if (f.type === "number") body[f.key] = Number(c[f.key]) || 0;
       else body[f.key] = c[f.key];
     }
@@ -146,7 +150,6 @@ function Connector({ name, title, footer, fields, extra }: {
   );
 }
 const toList = (v: any): string[] => (Array.isArray(v) ? v : String(v ?? "").split(/[,\n]+/)).map((x) => String(x).trim()).filter(Boolean);
-const toIds = (v: any): number[] => toList(v).map(Number).filter((n) => Number.isInteger(n));
 
 function Tokens() {
   const toast = useToast();
@@ -202,10 +205,87 @@ function Tokens() {
   );
 }
 
+function Account({ me }: { me: Me }) {
+  const toast = useToast();
+  const [cur, setCur] = useState(""), [pw, setPw] = useState(""), [pw2, setPw2] = useState(""), [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (pw.length < 10) return toast({ msg: "New password must be at least 10 characters" });
+    if (pw !== pw2) return toast({ msg: "New passwords don't match" });
+    setBusy(true);
+    try { await api.changePassword(cur, pw); setCur(""); setPw(""); setPw2(""); toast({ msg: "Password changed. Other devices were signed out." }); }
+    catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  const linked = [...me.mappings.telegram.map((t) => `Telegram ${t}`), ...me.mappings.email];
+  const pwField = (label: string, v: string, set: (s: string) => void, ac: string) => (
+    <Row label={label}><input className={field} type="password" autoComplete={ac} aria-label={label} value={v} onChange={(e) => set(e.target.value)} /></Row>
+  );
+  return (
+    <Group title="Account" footer={linked.length ? `Linked by your administrator: ${linked.join(", ")}` : "Telegram and email saving is set up by your administrator."}>
+      <Row label="Signed in as" hint={me.is_admin ? "Administrator" : undefined}><span className="text-[15px] text-mute">{me.username}</span></Row>
+      {pwField("Current password", cur, setCur, "current-password")}
+      {pwField("New password", pw, setPw, "new-password")}
+      {pwField("Confirm new", pw2, setPw2, "new-password")}
+      <div className="flex justify-end p-3"><button className="btn btn-primary" disabled={busy || !cur || !pw} onClick={save}>Change password</button></div>
+    </Group>
+  );
+}
+
+function UserEditor({ u, reload }: { u: UserRow; reload: () => void }) {
+  const toast = useToast();
+  const [tg, setTg] = useState(u.mappings.telegram.join(", ")), [em, setEm] = useState(u.mappings.email.join(", ")), [pw, setPw] = useState("");
+  const run = (p: Promise<unknown>, ok: string) => p.then(() => { toast({ msg: ok }); reload(); }).catch((e) => toast({ msg: errMsg(e) }));
+  return (
+    <div className="space-y-1 bg-sunk/50 px-1 pb-2">
+      <Row label="Telegram IDs"><input className={field} aria-label={`Telegram IDs for ${u.username}`} placeholder="123456789, …" value={tg} onChange={(e) => setTg(e.target.value)} /></Row>
+      <Row label="Email addresses"><input className={field} aria-label={`Email addresses for ${u.username}`} placeholder="name@example.com, …" value={em} onChange={(e) => setEm(e.target.value)} /></Row>
+      <div className="flex justify-end px-3">
+        <button className="btn" onClick={() => run(api.setMappings(u.id, { telegram: toList(tg), email: toList(em) }), "Links saved")}>Save links</button>
+      </div>
+      {!u.is_admin && <>
+        <Row label="New password"><input className={field} type="password" autoComplete="new-password" aria-label={`New password for ${u.username}`} value={pw} onChange={(e) => setPw(e.target.value)} /></Row>
+        <div className="flex flex-wrap justify-end gap-2 px-3">
+          <button className="btn" disabled={pw.length < 10} onClick={() => run(api.resetPassword(u.id, pw).then(() => setPw("")), "Password reset. They were signed out.")}>Reset password</button>
+          <button className="btn" onClick={() => run(api.userAction(u.id, u.disabled ? "enable" : "disable"), u.disabled ? "Account enabled" : "Account disabled")}>{u.disabled ? "Enable" : "Disable"}</button>
+          <button className="btn btn-danger" onClick={() => confirm(`Remove ${u.username} and permanently delete their whole library?`) && run(api.removeUser(u.id), "User removed")}>Remove</button>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function Users() {
+  const toast = useToast();
+  const [list, setList] = useState<UserRow[]>([]), [name, setName] = useState(""), [pw, setPw] = useState("");
+  const load = () => api.users().then(setList).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const add = async () => {
+    try { await api.createUser(name.trim(), pw); setName(""); setPw(""); toast({ msg: "User added" }); load(); } catch (e) { toast({ msg: errMsg(e) }); }
+  };
+  return (
+    <Group title="Users" footer="Each person has a private library that nobody else, including you, can read. Disabling or removing an account signs them out and revokes their API tokens.">
+      {list.map((u) => (
+        <details key={u.id} className="border-b border-line last:border-0">
+          <summary className="flex min-h-12 cursor-pointer items-center gap-3 px-4 py-2 text-[15px]">
+            <span className="min-w-0 flex-1 truncate">{u.username}</span>
+            <span className="text-xs text-mute">{u.is_admin ? "Administrator" : u.disabled ? "Disabled" : "Active"}</span>
+          </summary>
+          <UserEditor key={JSON.stringify([u.mappings, u.disabled])} u={u} reload={load} />
+        </details>
+      ))}
+      <div className="space-y-2 border-t border-line p-4">
+        <input className="input" placeholder="New username" aria-label="New username" autoComplete="off" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input" type="password" placeholder="Temporary password (10+ characters)" aria-label="Temporary password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <button className="btn btn-primary" disabled={!name.trim() || pw.length < 10} onClick={add}>Add user</button>
+      </div>
+    </Group>
+  );
+}
+
 export function SettingsView({ density, setDensity }: { density: string; setDensity: (d: string) => void }) {
   const toast = useToast();
-  const [tz, setTz] = useState("UTC");
-  useEffect(() => { api.settings().then((s) => setTz(s.timezone)).catch(() => {}); }, []);
+  const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null);
+  useEffect(() => { api.settings().then((s) => setTz(s.timezone)).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
   const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
   const [testing, setTesting] = useState(false);
   const test = async () => {
@@ -231,19 +311,21 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           </div>
         </Row>
       </Group>
+      {me && <Account me={me} />}
       <Tokens />
-      <Connector name="imap" title="Email Intake" footer="Off by default. Only allowlisted senders are saved. Passwords are encrypted and never shown again."
+      {me?.is_admin && <>
+      <Users />
+      <Connector name="imap" title="Email Intake" footer="Off by default. Only senders linked to a user (under Users) are saved, into that user's library. Passwords are encrypted and never shown again."
         fields={[
           { key: "host", label: "IMAP host", ph: "imap.example.com" }, { key: "port", label: "Port", type: "number" },
           { key: "username", label: "Username" }, { key: "password", label: "Password", type: "secret" },
-          { key: "folder", label: "Folder", ph: "INBOX" }, { key: "allowed_senders", label: "Allowed senders", type: "list", ph: "me@example.com, …" },
+          { key: "folder", label: "Folder", ph: "INBOX" },
           { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
-          { key: "notify_to", label: "Send reminders to", ph: "you@example.com" },
+          { key: "notify_to", label: "Admin reminders to", ph: "you@example.com" },
         ]} />
-      <Connector name="telegram" title="Telegram Bot" footer="Off by default. Only the user IDs you list can save items."
+      <Connector name="telegram" title="Telegram Bot" footer="Off by default. Only Telegram IDs linked to a user (under Users) can save items, into that user's library."
         fields={[
           { key: "bot_token", label: "Bot token", type: "secret", ph: "From @BotFather" },
-          { key: "allowed_user_ids", label: "Allowed user IDs", type: "list", ph: "123456789, …" },
           { key: "confirm", label: "Reply on save", type: "switch" },
         ]} />
       <Connector name="ai" title="AI Provider (Optional)" footer="Off by default. When on, questions and the matching items are sent to this provider. Items marked Local only are never sent."
@@ -252,6 +334,7 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           { key: "api_key", label: "API key", type: "secret" },
         ]}
         extra={<button className="btn" disabled={testing} onClick={test}>{testing ? "Testing…" : "Test Connection"}</button>} />
+      </>}
     </div>
   );
 }

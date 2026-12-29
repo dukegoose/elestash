@@ -11,9 +11,12 @@ export type Item = {
 export type TagInfo = { id: number; name: string; color: string; count: number };
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
+export type Mappings = { telegram: string[]; email: string[] };
+export type Me = { id: number; username: string; is_admin: boolean; mappings: Mappings };
+export type UserRow = { id: number; username: string; is_admin: boolean; disabled: boolean; created_at: string; mappings: Mappings };
 export type Settings = {
-  theme: string; timezone: string; preferences: Record<string, any>;
-  connectors: { imap: Record<string, any>; telegram: Record<string, any>; ai: Record<string, any> };
+  theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean;
+  connectors?: { imap: Record<string, any>; telegram: Record<string, any>; ai: Record<string, any> }; // administrator only
 };
 
 export class ApiError extends Error {
@@ -53,7 +56,14 @@ export const api = {
   setup: (username: string, password: string) => req("POST", "/api/v1/auth/setup", { username, password }),
   login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
   logout: () => req("POST", "/api/v1/auth/logout"),
-  me: () => get<{ id: number; username: string }>("/api/v1/auth/me"),
+  me: () => get<Me>("/api/v1/auth/me"),
+  changePassword: (current_password: string, new_password: string) => req("POST", "/api/v1/auth/password", { current_password, new_password }),
+  users: () => get<{ users: UserRow[] }>("/api/v1/users").then((r) => r.users),
+  createUser: (username: string, password: string) => req<UserRow>("POST", "/api/v1/users", { username, password }),
+  userAction: (id: number, a: "disable" | "enable") => req<UserRow>("POST", `/api/v1/users/${id}/${a}`),
+  resetPassword: (id: number, password: string) => req("POST", `/api/v1/users/${id}/password`, { password }),
+  removeUser: (id: number) => req("DELETE", `/api/v1/users/${id}`),
+  setMappings: (id: number, m: Mappings) => req<{ mappings: Mappings }>("PUT", `/api/v1/users/${id}/mappings`, m),
   tokens: () => get<{ tokens: TokenInfo[] }>("/api/v1/auth/tokens"),
   createToken: (name: string, scopes: string[]) =>
     req<{ id: number; name: string; scopes: string[]; token: string }>("POST", "/api/v1/auth/tokens", { name, scopes }),

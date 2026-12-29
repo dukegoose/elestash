@@ -12,16 +12,17 @@ TEXT_EXTS = media.TEXT_EXTS
 def process_item(state, iid: int, embed_only: bool = False) -> str:
     """Synchronous enrichment for one item; returns final processing_status. Never raises."""
     repo: Repo = state.repo
-    item = repo.get_item(iid)
+    uid = repo.item_owner(iid)  # everything below is scoped to the item's owner
+    item = repo.get_item(uid, iid) if uid else None
     if not item:
         return "error"
-    repo.update_item(iid, processing_status="processing")
+    repo.update_item(uid, iid, processing_status="processing")
     failures: list[str] = []
     try:
         if not embed_only:
             parts, meta = [], dict(item["meta"])
             for a in item["assets"]:
-                path = state.settings.upload_dir / repo.get_asset(a["id"])["stored_name"]
+                path = state.settings.upload_dir / repo.get_asset(uid, a["id"])["stored_name"]
                 ext = path.suffix.lstrip(".").lower()
                 try:
                     if ext == "pdf":
@@ -34,12 +35,12 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
                     failures.append(f"{a['filename']}: {str(e)[:120]}")
             if item["url"]:
                 _process_url(state, item, parts, meta, failures)
-            repo.update_item(iid, content="\n\n".join(p for p in parts if p), meta=meta)
-            fresh = repo.get_item(iid)
+            repo.update_item(uid, iid, content="\n\n".join(p for p in parts if p), meta=meta)
+            fresh = repo.get_item(uid, iid)
             if not fresh["title"] or fresh["title"] == fresh["url"]:
                 t = meta.get("title")
                 if t:
-                    repo.update_item(iid, title=t[:200])
+                    repo.update_item(uid, iid, title=t[:200])
         try:
             vec = state.embedder.embed([repo.embed_text(iid)])[0]
             repo.set_embedding(iid, vec)
@@ -47,13 +48,13 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
             failures.append(f"embedding: {str(e)[:120]}")
         status = "partial" if failures else "ready"
         if failures:
-            meta = repo.get_item(iid)["meta"]
+            meta = repo.get_item(uid, iid)["meta"]
             meta["processing_errors"] = failures
-            repo.update_item(iid, meta=meta)
+            repo.update_item(uid, iid, meta=meta)
     except Exception:
         log.exception("processing item %s failed", iid)
         status = "error"
-    repo.update_item(iid, processing_status=status)
+    repo.update_item(uid, iid, processing_status=status)
     return status
 
 
@@ -70,7 +71,7 @@ def _process_url(state, item, parts, meta, failures):
             parts.append(res["text"])
         else:
             failures.append(f"video: {res['error']}")
-            state.repo.add_manual_tags(item["id"], ["needs-media"])
+            state.repo.add_manual_tags(item["user_id"], item["id"], ["needs-media"])
     elif not state.settings.disable_link_previews:
         try:
             pv = media.link_preview(url)

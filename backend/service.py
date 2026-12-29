@@ -16,8 +16,8 @@ DASH_RE = re.compile(r"^\s*[-*]\s+(?:\[([ xX])\]\s*)?(.*\S)\s*$")
 SECRET_FIELDS = {"imap": {"password"}, "telegram": {"bot_token"}, "ai": {"api_key"}}
 CONNECTOR_DEFAULTS = {
     "imap": {"enabled": False, "host": "", "port": 993, "username": "", "password": "", "folder": "INBOX",
-             "poll_seconds": 120, "allowed_senders": [], "smtp_host": "", "smtp_port": 587, "notify_to": ""},
-    "telegram": {"enabled": False, "bot_token": "", "allowed_user_ids": [], "confirm": True},
+             "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": ""},
+    "telegram": {"enabled": False, "bot_token": "", "confirm": True},
     "ai": {"enabled": False, "provider": "openai-compatible", "base_url": "", "api_key": "", "model": ""},
 }
 
@@ -33,13 +33,19 @@ class AppState:
     worker: Any = None
     connectors: dict = field(default_factory=dict)
 
-    def purge_trash(self):
-        for name in self.repo.hard_delete(self.repo.expired_trash_ids()):
+    def unlink(self, names):
+        for name in names:
             (self.settings.upload_dir / name).unlink(missing_ok=True)
 
-    def hard_delete(self, ids):
-        for name in self.repo.hard_delete(ids):
-            (self.settings.upload_dir / name).unlink(missing_ok=True)
+    def purge_trash(self):
+        for uid, iid in self.repo.expired_trash():
+            self.hard_delete(uid, [iid])
+
+    def hard_delete(self, uid, ids):
+        self.unlink(self.repo.hard_delete(uid, ids))
+
+    def remove_user(self, uid):
+        self.unlink(self.repo.remove_user(uid))
 
 
 # ---------- connector config (secrets encrypted at rest) ----------
@@ -84,15 +90,16 @@ def parse_checklist(text: str, force: bool = False) -> list[tuple[str, bool]] | 
     return [(l.strip(), False) for l in lines] if force else None
 
 
-def sync_auto_tags(repo: Repo, iid: int):
-    it = repo.q1("SELECT kind, source, url FROM items WHERE id=?", iid)
-    repo.set_item_tags(iid, auto_tags_for(it["kind"], it["source"], it["url"]), auto=True)
+def sync_auto_tags(repo: Repo, uid: int, iid: int):
+    it = repo.q1("SELECT kind, source, url FROM items WHERE id=? AND user_id=?", iid, uid)
+    if it:
+        repo.set_item_tags(uid, iid, auto_tags_for(it["kind"], it["source"], it["url"]), auto=True)
 
 
-def capture_item(state: AppState, *, text: str = "", url: str | None = None, title: str | None = None,
+def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None = None, title: str | None = None,
                  tags: list[str] | None = None, source: str = "web", local_only: bool = False, kind: str | None = None,
                  files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None) -> dict:
-    """Create an item (+assets), tag it, and queue/process enrichment. Raises security.UploadError / ValueError."""
+    """Create an item (+assets) in user `uid`'s library, tag it, and queue/process enrichment. Raises security.UploadError / ValueError."""
     repo, st = state.repo, state.settings
     if source not in SOURCES:
         raise ValueError(f"source must be one of {sorted(SOURCES)}")
@@ -126,24 +133,24 @@ def capture_item(state: AppState, *, text: str = "", url: str | None = None, tit
             saved.append((up, size))
         first_line = (text.splitlines() or [""])[0][:80]
         t = title or first_line or (valid[0][0].original_name if valid else "") or url or (checklist[0][0][:80] if checklist else "")
-        iid = repo.create_item(title=t, body=text, kind=kind, url=url, source=source, local_only=local_only,
+        iid = repo.create_item(uid, title=t, body=text, kind=kind, url=url, source=source, local_only=local_only,
                                status="pending", parent_id=parent_id, checklist=[c[0] for c in checklist or []])
         if checklist:
-            for row, (_, done) in zip(repo.checklist(iid), checklist):
+            for row, (_, done) in zip(repo.checklist(uid, iid), checklist):
                 if done:
-                    repo.update_check(iid, row["id"], done=True)
+                    repo.update_check(uid, iid, row["id"], done=True)
         for up, size in saved:
-            repo.add_asset(iid, up.stored_id, up.stored_name, up.original_name, up.mime, size, up.kind)
+            repo.add_asset(uid, iid, up.stored_id, up.stored_name, up.original_name, up.mime, size, up.kind)
     except BaseException:
         for up, _ in saved:
             (st.upload_dir / up.stored_name).unlink(missing_ok=True)
         raise
-    sync_auto_tags(repo, iid)
+    sync_auto_tags(repo, uid, iid)
     manual = list(dict.fromkeys([*(tags or []), *extract_hashtags(f"{title} {text}")]))
-    repo.add_manual_tags(iid, manual)
+    repo.add_manual_tags(uid, iid, manual)
     if sync:
         from .worker import process_item
         process_item(state, iid)
     elif state.worker:
         state.worker.submit(iid)
-    return repo.get_item(iid)
+    return repo.get_item(uid, iid)

@@ -64,9 +64,10 @@ def test_reminder_validation(client):
 
 def test_scheduler_fires_due_and_delivers_telegram(client, state):
     from backend.service import save_connector_config
-    save_connector_config(state, "telegram", {"enabled": True, "bot_token": "t", "allowed_user_ids": [42]})
-    state.repo.create_reminder("due now", "2020-01-01T00:00:00+00:00")
-    state.repo.create_reminder("later", "2999-01-01T00:00:00+00:00")
+    save_connector_config(state, "telegram", {"enabled": True, "bot_token": "t"})
+    state.repo.set_mappings(1, "telegram", ["42"])
+    state.repo.create_reminder(1, "due now", "2020-01-01T00:00:00+00:00")
+    state.repo.create_reminder(1, "later", "2999-01-01T00:00:00+00:00")
     sent = []
     assert deliver_due(state, lambda uid, text: sent.append((uid, text))) == 1
     assert sent == [(42, "⏰ Reminder: due now")]

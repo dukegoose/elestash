@@ -57,16 +57,17 @@ def test_email_html_only_fallback():
 def test_email_ingest_splits_attachments(state, client):
     raw = mail(body="See attached #receipts", attachments=[("photo.png", "image/png", b"PNGDATA"), ("evil.exe", "application/x-msdownload", b"MZ"),
                                                           ("memo.txt", "text/plain", b"memo words")])
-    ids = imap_intake.ingest(state, raw, ALLOW)
+    state.repo.set_mappings(1, "email", ALLOW)
+    ids = imap_intake.ingest(state, raw)
     assert len(ids) == 3  # body + png + txt; .exe skipped
     from backend.worker import process_item
     for i in ids:
         process_item(state, i)
-    main, img, txt = (state.repo.get_item(i) for i in ids)
+    main, img, txt = (state.repo.get_item(1, i) for i in ids)
     assert main["title"] == "Buy ticket" and tagnames(main) >= {"email", "note", "receipts"}
     assert img["parent_id"] == main["id"] and tagnames(img) == {"email", "image"}
     assert txt["parent_id"] == main["id"] and "memo words" in txt["content"]
-    assert imap_intake.ingest(state, mail(frm="evil@bad.com"), ALLOW) is None
+    assert imap_intake.ingest(state, mail(frm="evil@bad.com")) is None
     assert len(client.get("/api/v1/items?source=email").json()["items"]) == 3  # nothing captured for the rejected one
 
 
@@ -84,8 +85,9 @@ class FakeTG:
 
 
 @pytest.fixture
-def tg(state):
-    save_connector_config(state, "telegram", {"enabled": True, "bot_token": "123:abc", "allowed_user_ids": [42], "confirm": True})
+def tg(state, client):
+    save_connector_config(state, "telegram", {"enabled": True, "bot_token": "123:abc", "confirm": True})
+    state.repo.set_mappings(1, "telegram", ["42"])  # admin = user 1
     fake = FakeTG()
     bot = TelegramConnector(state, client=fake)
     bot.fake = fake

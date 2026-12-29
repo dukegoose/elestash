@@ -24,19 +24,19 @@ def _wrap(fn, *a):
 
 @router.get("")
 def list_tags(p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
-    return {"tags": state.repo.list_tags()}
+    return {"tags": state.repo.list_tags(p.user_id)}
 
 
 @router.post("", status_code=201)
 def create_tag(body: TagIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     if not body.name:
         raise HTTPException(422, "name required")
-    return _wrap(state.repo.create_tag, body.name, body.color)
+    return _wrap(state.repo.create_tag, p.user_id, body.name, body.color)
 
 
 @router.patch("/{tid}")
 def update_tag(tid: int, body: TagIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    t = _wrap(state.repo.update_tag, tid, body.name, body.color)
+    t = _wrap(state.repo.update_tag, p.user_id, tid, body.name, body.color)
     if not t:
         raise HTTPException(404, "tag not found")
     return t
@@ -44,6 +44,6 @@ def update_tag(tid: int, body: TagIn, p: Principal = Depends(require("admin")), 
 
 @router.delete("/{tid}")
 def delete_tag(tid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
-    if not state.repo.delete_tag(tid):  # items stay; only the label is removed
+    if not state.repo.delete_tag(p.user_id, tid):  # items stay; only the label is removed
         raise HTTPException(404, "tag not found")
     return {"ok": True}

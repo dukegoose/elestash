@@ -18,9 +18,9 @@ def ask(body: Ask, p: Principal = Depends(require("read")), state: AppState = De
     cfg = connector_config(state, "ai")
     if not cfg["enabled"]:
         raise HTTPException(400, "AI is disabled. Enable it in Settings first.")
-    # local_only items are excluded at retrieval time (and again in build_context)
-    ids = search.hybrid_search(state.repo, state.embedder, body.question, {"exclude_local_only": True}, body.limit)
+    # only the caller's own items; local_only items are excluded at retrieval time (and again in build_context)
+    ids = search.hybrid_search(state.repo, state.embedder, p.user_id, body.question, {"exclude_local_only": True}, body.limit)
     try:
-        return ai_client.ask(state.repo, cfg, body.question, state.repo.items_by_ids(ids, full=True))
+        return ai_client.ask(state.repo, p.user_id, cfg, body.question, state.repo.items_by_ids(p.user_id, ids, full=True))
     except ai_client.AIError as e:
         raise HTTPException(502, str(e))

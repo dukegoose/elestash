@@ -48,23 +48,16 @@ class TelegramConnector(BaseChatConnector):
         await self.api("sendMessage", chat_id=chat_id, text=text)
 
     # --- message handling ---
-    def _paused(self) -> set:
-        return set(self.state.repo.kv_get("telegram:paused", []))
-
-    def _set_paused(self, uid, paused: bool):
-        s = self._paused()
-        (s.add if paused else s.discard)(uid)
-        self.state.repo.kv_set("telegram:paused", sorted(s))
-
     async def handle_update(self, upd: dict) -> str | None:
         """Process one update; returns the reply text (also sent) or None if ignored."""
         msg = upd.get("message") or upd.get("edited_message")
         if not msg or "from" not in msg:
             return None
         cfg = connector_config(self.state, "telegram")
-        uid = msg["from"]["id"]
-        if uid not in [int(x) for x in cfg["allowed_user_ids"]]:  # silently ignore everyone else
-            log.info("ignored message from non-allowlisted user")
+        tg_id = msg["from"]["id"]
+        owner = self.state.repo.mapped_user("telegram", tg_id)  # unmapped or disabled: silently ignored
+        if not owner:
+            log.info("ignored message from unmapped or disabled user")
             return None
         chat = msg["chat"]["id"]
         text = (msg.get("text") or msg.get("caption") or "").strip()
@@ -73,12 +66,12 @@ class TelegramConnector(BaseChatConnector):
         if cmd == "/help":
             reply = HELP
         elif cmd == "/stop":
-            self._set_paused(uid, True)
+            self.state.repo.set_paused("telegram", tg_id, True)
             reply = "Paused. Nothing will be saved until you send /start."
         elif cmd == "/start":
-            self._set_paused(uid, False)
+            self.state.repo.set_paused("telegram", tg_id, False)
             reply = "Elestash is on. " + HELP
-        elif uid in self._paused():
+        elif owner["paused"]:
             reply = "Paused. Send /start to resume."
         else:
             files = []
@@ -97,7 +90,7 @@ class TelegramConnector(BaseChatConnector):
                         files.append((msg[f].get("file_name") or name, data))
                         break
                 item = await asyncio.to_thread(
-                    capture_item, self.state, text=text, source="telegram",
+                    capture_item, self.state, owner["id"], text=text, source="telegram",
                     files=[(n, None, io.BytesIO(d)) for n, d in files])
                 reply = f"Saved ✓ (#{item['id']})" if cfg["confirm"] else None
             except (ValueError, security.UploadError) as e:
@@ -123,7 +116,7 @@ class TelegramConnector(BaseChatConnector):
     async def _loop(self):
         while True:
             cfg = connector_config(self.state, "telegram")
-            if not (cfg["enabled"] and cfg["bot_token"] and cfg["allowed_user_ids"]):
+            if not (cfg["enabled"] and cfg["bot_token"] and self.state.repo.has_mappings("telegram")):
                 await asyncio.sleep(10)
                 continue
             try:

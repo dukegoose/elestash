@@ -50,10 +50,10 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
     return sorted(score, key=lambda i: -score[i])
 
 
-def hybrid_search(repo, embedder, q: str, filters: dict, limit=50, offset=0) -> list[int]:
-    lex = repo.fts_ids(fts_match(q), filters) if fts_match(q) else []
+def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0) -> list[int]:
+    lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
     sem: list[int] = []
-    rows = repo.embedding_rows(filters)
+    rows = repo.embedding_rows(uid, filters)
     if rows:
         try:
             qv = embedder.embed_query(q)

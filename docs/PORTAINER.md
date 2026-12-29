@@ -47,6 +47,22 @@ The first time you search or transcribe, Elestash downloads its search and speec
 1. In a browser, open `http://<unraid-ip>:27246` (for example `http://192.168.1.50:27246`).
 2. The first-run screen asks you to create the admin account. Choose a username and a password of at least 10 characters.
 3. That screen only appears once. After this, everyone has to sign in.
+4. This first account is the **administrator**. It can add other people, but it cannot read their notes, and they cannot read yours.
+
+## Adding other people (optional)
+
+Elestash can be shared by a household or small team. Everyone gets their own private library. Nothing is shared between accounts.
+
+1. Sign in as the administrator and open **Settings → Users**.
+2. Under the list, type a username and a temporary password (10 characters or more) and click **Add user**. Tell the person their username and password.
+3. They sign in, open **Settings → Account**, and change the password to one only they know.
+4. To manage someone, tap their name in the list:
+   - **Reset password**: use this if they forget it. They are signed out everywhere.
+   - **Disable**: stops them signing in and signs them out. Their notes are kept. Click **Enable** to let them back in.
+   - **Remove**: permanently deletes that person's notes, files, tags and reminders. This cannot be undone.
+5. The administrator account itself cannot be disabled or removed, so you cannot lock yourself out.
+
+There is no public sign-up. Only the administrator can add people.
 
 ## Part 5: Turn on the extras (all optional, all off by default)
 
@@ -57,16 +73,18 @@ Open **Settings** in Elestash. Each section has an **Enabled** switch and a **Sa
 2. IMAP host and Port: from your email provider (for example `imap.gmail.com`, `993`).
 3. Username and Password: the mailbox login (the app password).
 4. Folder: `INBOX` is normal.
-5. Allowed senders: the email addresses you will send from, separated by commas. Mail from anyone else is ignored.
-6. Only if you want reminders by email: fill in SMTP host, SMTP port and "Send reminders to".
-7. Click **Save**.
+5. Only if you want reminders by email: fill in SMTP host, SMTP port and "Admin reminders to" (that address receives the administrator's reminders only).
+6. Click **Save**.
+7. Under **Users**, tap each person, type the email address(es) they will send from in **Email addresses** (separate several with commas), and click **Save links**. Mail from that address goes into that person's library. Mail from any other address is ignored, and so is mail for a disabled person. An address can belong to only one person.
+
+Reminder emails go only to the person who owns the reminder, at their linked address. Someone with no linked address gets no reminder emails (they still get Telegram reminders if they have a linked Telegram ID).
 
 **Telegram Bot** (save things by messaging a bot).
 1. In Telegram, message **@BotFather**, send `/newbot`, follow the steps, and copy the bot token.
 2. Message **@userinfobot** to get your numeric user ID.
-3. In Settings, turn **Enabled** on, paste the **Bot token**, and put your ID in **Allowed user IDs** (several IDs: separate with commas).
-4. Switch **Reply on save** on if you want the bot to answer "saved".
-5. Click **Save**. No port forwarding is needed. Anyone not on the list is ignored.
+3. In Settings, turn **Enabled** on and paste the **Bot token**.
+4. Switch **Reply on save** on if you want the bot to answer "saved". Click **Save**.
+5. Under **Users**, tap the person, put their numeric ID in **Telegram IDs**, and click **Save links**. Each person gets their own ID. Their messages go into their own library, and `/start` and `/stop` only affect the person who sent them. Anyone not linked to a user is ignored. No port forwarding is needed.
 
 **AI Provider** (lets you ask questions about your library).
 1. Turn **Enabled** on.
@@ -85,9 +103,11 @@ Do not expose port 27246 directly to the internet. Pick one:
 
 Once HTTPS works, edit the stack and set the environment variable `ELESTASH_COOKIE_SECURE` to `true`, then update the stack.
 
+**This home instance:** Stephen hosts Elestash on a subdomain of his home domain using his own Cloudflare Tunnel, and sets `ELESTASH_COOKIE_SECURE=true` once HTTPS works. Your address and tunnel will be different.
+
 ## Backups
 
-Everything is in `/mnt/user/appdata/elestash` (`elestash.db`, `uploads/`, `.secret_key`, `models/`). Older installs may have `capture.db` instead of `elestash.db`; Elestash keeps using it. Keep `.secret_key`: without it the saved email, Telegram and AI secrets cannot be read.
+Everything for all users is in `/mnt/user/appdata/elestash` (`elestash.db`, `uploads/`, `.secret_key`, `models/`). Older installs may have `capture.db` instead of `elestash.db`; Elestash keeps using it. Keep `.secret_key`: without it the saved email, Telegram and AI secrets cannot be read.
 
 1. In Portainer, stop the `elestash` container.
 2. Copy the whole folder somewhere safe (or use unRaid's Appdata Backup plugin). You can skip `models/`.
@@ -100,7 +120,7 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 1. Make a backup first.
 2. In Portainer open **Stacks → elestash → Editor**.
 3. Turn on **Re-pull image** (wording varies) and click **Update the stack**.
-4. Database upgrades happen automatically when it starts.
+4. Database upgrades happen automatically when it starts. When an older single-user install first starts on this version, everything moves to your account (which becomes the administrator) and Elestash first saves a private copy of the database in the data folder, named like `elestash.db.pre-multiuser-20261229-120000-000000.bak`. Keep it until you are happy, then delete it. It contains all your notes, so treat it like the database itself.
 
 ## Troubleshooting
 

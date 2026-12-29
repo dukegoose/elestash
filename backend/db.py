@@ -1,6 +1,7 @@
 """SQLite storage + repository layer. Routes/services only talk to `Repo`; Phase 2 can provide a
 Postgres+pgvector class with the same methods."""
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -9,39 +10,74 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# v2 = multi-user. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
-  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL,
   last_used_at TEXT, revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+CREATE TABLE IF NOT EXISTS connector_maps(kind TEXT NOT NULL, external_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, paused INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(kind, external_id));
+CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
   title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT 'note', url TEXT, source TEXT NOT NULL DEFAULT 'web',
   pinned INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
   local_only INTEGER NOT NULL DEFAULT 0, processing_status TEXT NOT NULL DEFAULT 'ready',
   meta TEXT NOT NULL DEFAULT '{}', embedding BLOB,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
-CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at);
 CREATE TABLE IF NOT EXISTS checklist_items(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS tags(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, color TEXT NOT NULL DEFAULT '#888888');
+CREATE TABLE IF NOT EXISTS tags(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#888888', UNIQUE(user_id, name));
 CREATE TABLE IF NOT EXISTS item_tags(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, auto INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(item_id, tag_id));
 CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   stored_name TEXT NOT NULL, original_name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, kind TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES items(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id INTEGER REFERENCES items(id) ON DELETE CASCADE,
   title TEXT NOT NULL DEFAULT '', due_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
   delivered_at TEXT, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS ai_audit_logs(id INTEGER PRIMARY KEY, ts TEXT NOT NULL, provider TEXT NOT NULL,
-  action TEXT NOT NULL, item_ids TEXT NOT NULL, ok INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_audit_logs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ts TEXT NOT NULL, provider TEXT NOT NULL, action TEXT NOT NULL, item_ids TEXT NOT NULL, ok INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(title, body, content, tags, tokenize='porter unicode61');
+CREATE INDEX IF NOT EXISTS idx_items_user_created ON items(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id, status, due_at);
+-- Defence in depth: the database itself refuses links between two users' rows.
+CREATE TRIGGER IF NOT EXISTS item_tags_same_user BEFORE INSERT ON item_tags
+WHEN (SELECT user_id FROM items WHERE id=NEW.item_id) IS NOT (SELECT user_id FROM tags WHERE id=NEW.tag_id)
+BEGIN SELECT RAISE(ABORT, 'cross-user tag link'); END;
+CREATE TRIGGER IF NOT EXISTS items_parent_same_user_ins BEFORE INSERT ON items
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM items WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user parent link'); END;
+CREATE TRIGGER IF NOT EXISTS items_parent_same_user_upd BEFORE UPDATE OF parent_id, user_id ON items
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM items WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user parent link'); END;
+CREATE TRIGGER IF NOT EXISTS reminders_item_same_user BEFORE INSERT ON reminders
+WHEN NEW.item_id IS NOT NULL AND (SELECT user_id FROM items WHERE id=NEW.item_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user reminder link'); END;
 """
-MIGRATIONS: list[str] = []  # index i upgrades schema version i+1 -> i+2; append SQL here for future changes
+
+
+def _stmts(script: str):
+    buf = ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            if buf.strip():
+                yield buf.strip()
+            buf = ""
+
+
+def prefs_key(uid: int) -> str:
+    return f"prefs:{uid}"
+
 
 TRASH_DAYS = 30
 HASHTAG_RE = re.compile(r"(?<![\w&/#])#([A-Za-z][\w-]{0,39})")
@@ -75,7 +111,11 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
 
 
 class Repo:
+    """Every item/tag/reminder/asset method takes `uid` and filters on it in SQL: a row that belongs to someone
+    else is indistinguishable from a missing one (routes turn that into 404)."""
+
     def __init__(self, path):
+        self.path = path
         self.conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
@@ -86,13 +126,85 @@ class Repo:
 
     # ---- plumbing ----
     def _migrate(self):
+        """Fresh DB: create the v2 schema. Existing v1 (single-user) DB: back it up with SQLite's backup API
+        (includes WAL contents), then upgrade in ONE transaction. Re-running is a no-op."""
         with self.lock:
-            self.conn.executescript(SCHEMA)
-            v = self.conn.execute("PRAGMA user_version").fetchone()[0] or 1
-            for sql in MIGRATIONS[v - 1:]:
-                self.conn.executescript(sql)
-                v += 1
-            self.conn.execute(f"PRAGMA user_version={max(v, SCHEMA_VERSION)}")
+            c = self.conn
+            if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+                return
+            legacy = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is not None
+            if legacy:
+                self._backup()
+            c.execute("PRAGMA foreign_keys=OFF")  # table rebuilds; must be set outside a transaction
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                if legacy:
+                    self._upgrade_v1()
+                for st in _stmts(SCHEMA):
+                    c.execute(st)
+                c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                if c.execute("PRAGMA foreign_key_check").fetchall():
+                    raise sqlite3.IntegrityError("foreign key check failed after migration")
+                c.execute("COMMIT")
+            except BaseException:
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
+                raise
+            finally:
+                c.execute("PRAGMA foreign_keys=ON")
+
+    def _backup(self):
+        dest = f"{self.path}.pre-multiuser-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.bak"
+        os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # private from the first byte
+        dst = sqlite3.connect(dest)
+        try:
+            self.conn.backup(dst)
+        finally:
+            dst.close()
+        os.chmod(dest, 0o600)
+
+    def _upgrade_v1(self):
+        c = self.conn
+        r = c.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()
+        first = r[0] if r else None  # the first account becomes the administrator and owns everything
+        c.execute("CREATE TABLE users_new(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,"
+                  " password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,"
+                  " disabled INTEGER NOT NULL DEFAULT 0)")
+        c.execute("INSERT INTO users_new(id,username,password_hash,created_at,is_admin) SELECT id,username,password_hash,created_at,"
+                  "(id=?) FROM users", (first,))
+        c.execute("DROP TABLE users")
+        c.execute("ALTER TABLE users_new RENAME TO users")
+        for t in ("items", "reminders", "ai_audit_logs"):
+            c.execute(f"ALTER TABLE {t} ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE")
+            c.execute(f"UPDATE {t} SET user_id=?", (first,))
+        c.execute("CREATE TABLE tags_new(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+                  " name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#888888', UNIQUE(user_id, name))")
+        if first is not None:
+            c.execute("INSERT INTO tags_new(id,user_id,name,color) SELECT id,?,name,color FROM tags", (first,))
+        c.execute("DROP TABLE tags")
+        c.execute("ALTER TABLE tags_new RENAME TO tags")
+        c.execute("CREATE TABLE IF NOT EXISTS connector_maps(kind TEXT NOT NULL, external_id TEXT NOT NULL,"
+                  " user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, paused INTEGER NOT NULL DEFAULT 0,"
+                  " PRIMARY KEY(kind, external_id))")
+        if first is None:
+            return
+
+        def kv(key):
+            r = c.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            return json.loads(r[0]) if r else None
+        # single-user allowlists -> mappings to the first user; the global lists are then dropped
+        paused = {str(x) for x in (kv("telegram:paused") or [])}
+        for name, field, kind in (("telegram", "allowed_user_ids", "telegram"), ("imap", "allowed_senders", "email")):
+            cfg = kv(f"connector:{name}")
+            if cfg is None:
+                continue
+            for ext in cfg.pop(field, []) or []:
+                ext = str(ext).strip().lower()
+                if ext:
+                    c.execute("INSERT OR IGNORE INTO connector_maps VALUES(?,?,?,?)", (kind, ext, first, int(ext in paused)))
+            c.execute("UPDATE kv SET value=? WHERE key=?", (json.dumps(cfg), f"connector:{name}"))
+        c.execute("DELETE FROM kv WHERE key='telegram:paused'")
+        c.execute("UPDATE kv SET key=? WHERE key='user:prefs'", (prefs_key(first),))
 
     def q(self, sql, *a):
         with self.lock:
@@ -106,6 +218,11 @@ class Repo:
         with self.lock:
             return self.conn.execute(sql, a).lastrowid
 
+    def n(self, sql, *a) -> int:
+        """Rows affected."""
+        with self.lock:
+            return self.conn.execute(sql, a).rowcount
+
     def tx(self):
         return _Tx(self)
 
@@ -116,14 +233,60 @@ class Repo:
     def user_count(self) -> int:
         return self.q1("SELECT COUNT(*) n FROM users")["n"]
 
-    def create_user(self, username, pw_hash) -> int:
-        return self.x("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)", username, pw_hash, now_iso())
+    def create_user(self, username, pw_hash, admin=False) -> int:
+        return self.x("INSERT INTO users(username,password_hash,created_at,is_admin) VALUES(?,?,?,?)",
+                      username, pw_hash, now_iso(), int(admin))
 
     def get_user_by_name(self, username):
         return self.q1("SELECT * FROM users WHERE username=?", username)
 
+    @staticmethod
+    def _flags(u):
+        if u:
+            u["is_admin"], u["disabled"] = bool(u["is_admin"]), bool(u["disabled"])
+        return u
+
     def get_user(self, uid):
-        return self.q1("SELECT id,username,created_at FROM users WHERE id=?", uid)
+        return self._flags(self.q1("SELECT id,username,created_at,is_admin,disabled FROM users WHERE id=?", uid))
+
+    def get_user_pw(self, uid):
+        return self.q1("SELECT * FROM users WHERE id=?", uid)
+
+    def list_users(self):
+        users = self.q("SELECT id,username,created_at,is_admin,disabled FROM users ORDER BY id")
+        for u in users:
+            self._flags(u)
+            u["mappings"] = self.mappings(u["id"])
+        return users
+
+    def set_password(self, uid, pw_hash):
+        with self.tx():
+            self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
+            self.x("DELETE FROM sessions WHERE user_id=?", uid)
+
+    def reset_password(self, uid, pw_hash):
+        """Admin reset: new password, all sessions ended, API tokens revoked."""
+        with self.tx():
+            self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
+            self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
+
+    def set_disabled(self, uid, disabled: bool):
+        with self.tx():
+            self.x("UPDATE users SET disabled=? WHERE id=?", int(disabled), uid)
+            if disabled:
+                self.x("DELETE FROM sessions WHERE user_id=?", uid)
+                self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
+
+    def remove_user(self, uid) -> list[str]:
+        """Delete the account and its whole library (FK cascades); returns upload filenames for the caller to unlink."""
+        with self.tx():
+            files = [r["stored_name"] for r in self.q("SELECT a.stored_name FROM assets a JOIN items i ON i.id=a.item_id "
+                                                      "WHERE i.user_id=?", uid)]
+            self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
+            self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
+            self.x("DELETE FROM users WHERE id=?", uid)
+        return files
 
     def create_session(self, token_hash, uid, expires_at):
         self.x("INSERT INTO sessions VALUES(?,?,?)", token_hash, uid, expires_at)
@@ -154,10 +317,39 @@ class Repo:
         return self.q("SELECT id,name,scopes,created_at,last_used_at,revoked_at FROM api_tokens WHERE user_id=? ORDER BY id", uid)
 
     def revoke_api_token(self, uid, tid) -> bool:
-        with self.lock:
-            c = self.conn.execute("UPDATE api_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL",
-                                  (now_iso(), tid, uid))
-            return c.rowcount > 0
+        return self.n("UPDATE api_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL", now_iso(), tid, uid) > 0
+
+    # ---- connector mappings (external Telegram id / sender address -> user) ----
+    def mappings(self, uid) -> dict:
+        out = {"telegram": [], "email": []}
+        for r in self.q("SELECT kind, external_id FROM connector_maps WHERE user_id=? ORDER BY external_id", uid):
+            out[r["kind"]].append(r["external_id"])
+        return out
+
+    def set_mappings(self, uid, kind, ids: list[str]):
+        """Replace a user's mappings of one kind. Raises KeyError(id) if an id already belongs to another user."""
+        ids = list(dict.fromkeys(i.strip().lower() for i in ids if i.strip()))
+        with self.tx():
+            for i in ids:
+                o = self.q1("SELECT user_id FROM connector_maps WHERE kind=? AND external_id=?", kind, i)
+                if o and o["user_id"] != uid:
+                    raise KeyError(i)
+            keep = ",".join("?" * len(ids))
+            self.x(f"DELETE FROM connector_maps WHERE user_id=? AND kind=?" + (f" AND external_id NOT IN ({keep})" if ids else ""),
+                   uid, kind, *ids)
+            for i in ids:
+                self.x("INSERT OR IGNORE INTO connector_maps(kind,external_id,user_id) VALUES(?,?,?)", kind, i, uid)
+
+    def mapped_user(self, kind, external_id):
+        """Enabled owner of an external identity, else None (unmapped and disabled users are both ignored)."""
+        return self.q1("SELECT u.id, u.is_admin, m.paused FROM connector_maps m JOIN users u ON u.id=m.user_id "
+                       "WHERE m.kind=? AND m.external_id=? AND u.disabled=0", kind, str(external_id).strip().lower())
+
+    def has_mappings(self, kind) -> bool:
+        return self.q1("SELECT 1 x FROM connector_maps WHERE kind=?", kind) is not None
+
+    def set_paused(self, kind, external_id, paused: bool):
+        self.x("UPDATE connector_maps SET paused=? WHERE kind=? AND external_id=?", int(paused), kind, str(external_id).lower())
 
     # ---- kv ----
     def kv_get(self, key, default=None):
@@ -167,94 +359,122 @@ class Repo:
     def kv_set(self, key, value):
         self.x("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, json.dumps(value))
 
+    def prefs(self, uid) -> dict:
+        return self.kv_get(prefs_key(uid), {}) or {}
+
+    def set_prefs(self, uid, prefs: dict):
+        self.kv_set(prefs_key(uid), prefs)
+
     # ---- tags ----
-    def _tag_id(self, name, color=None) -> int:
-        r = self.q1("SELECT id FROM tags WHERE name=?", name)
+    def _tag_id(self, uid, name, color=None) -> int:
+        r = self.q1("SELECT id FROM tags WHERE user_id=? AND name=?", uid, name)
         if r:
             return r["id"]
-        return self.x("INSERT INTO tags(name,color) VALUES(?,?)", name, color or "#888888")
+        return self.x("INSERT INTO tags(user_id,name,color) VALUES(?,?,?)", uid, name, color or "#888888")
 
-    def set_item_tags(self, item_id, names, auto: bool):
+    def set_item_tags(self, uid, item_id, names, auto: bool):
         """Replace the auto (or manual) tag set of an item."""
+        if not self.owns(uid, item_id):
+            return
         with self.tx():
             self.x("DELETE FROM item_tags WHERE item_id=? AND auto=?", item_id, int(auto))
             for n in dict.fromkeys(names):
-                self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,?)", item_id, self._tag_id(norm_tag(n)), int(auto))
+                self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,?)", item_id, self._tag_id(uid, norm_tag(n)), int(auto))
         self.reindex(item_id)
 
-    def add_manual_tags(self, item_id, names):
+    def add_manual_tags(self, uid, item_id, names):
+        if not self.owns(uid, item_id):
+            return
         for n in names:
-            self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", item_id, self._tag_id(norm_tag(n)))
+            self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", item_id, self._tag_id(uid, norm_tag(n)))
         self.reindex(item_id)
 
-    def manual_tags(self, item_id) -> list[str]:
-        return [r["name"] for r in self.q("SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id "
-                                          "WHERE it.item_id=? AND it.auto=0 ORDER BY t.name", item_id)]
+    def manual_tags(self, uid, item_id) -> list[str]:
+        return [r["name"] for r in self.q("SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id JOIN items i ON i.id=it.item_id "
+                                          "WHERE it.item_id=? AND it.auto=0 AND i.user_id=? ORDER BY t.name", item_id, uid)]
 
-    def list_tags(self):
+    def list_tags(self, uid):
         return self.q("SELECT t.id,t.name,t.color,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
-                      "LEFT JOIN items i ON i.id=it.item_id AND i.deleted_at IS NULL GROUP BY t.id ORDER BY t.name")
+                      "LEFT JOIN items i ON i.id=it.item_id AND i.deleted_at IS NULL WHERE t.user_id=? GROUP BY t.id ORDER BY t.name", uid)
 
-    def create_tag(self, name, color) -> dict:
+    def _tag(self, uid, tid):
+        return self.q1("SELECT id,name,color FROM tags WHERE id=? AND user_id=?", tid, uid)
+
+    def create_tag(self, uid, name, color) -> dict:
         n = norm_tag(name)
-        if self.q1("SELECT 1 FROM tags WHERE name=?", n):
+        if self.q1("SELECT 1 FROM tags WHERE user_id=? AND name=?", uid, n):
             raise KeyError("exists")
-        return self.q1("SELECT * FROM tags WHERE id=?", self._tag_id(n, color))
+        return self._tag(uid, self._tag_id(uid, n, color))
 
-    def update_tag(self, tid, name=None, color=None):
-        t = self.q1("SELECT * FROM tags WHERE id=?", tid)
+    def update_tag(self, uid, tid, name=None, color=None):
+        t = self._tag(uid, tid)
         if not t:
             return None
         if name is not None:
             n = norm_tag(name)
-            if n != t["name"] and self.q1("SELECT 1 FROM tags WHERE name=?", n):
+            if n != t["name"] and self.q1("SELECT 1 FROM tags WHERE user_id=? AND name=?", uid, n):
                 raise KeyError("exists")
-            self.x("UPDATE tags SET name=? WHERE id=?", n, tid)
+            self.x("UPDATE tags SET name=? WHERE id=? AND user_id=?", n, tid, uid)
         if color is not None:
-            self.x("UPDATE tags SET color=? WHERE id=?", color, tid)
+            self.x("UPDATE tags SET color=? WHERE id=? AND user_id=?", color, tid, uid)
         for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", tid):
             self.reindex(r["item_id"])
-        return self.q1("SELECT * FROM tags WHERE id=?", tid)
+        return self._tag(uid, tid)
 
-    def delete_tag(self, tid) -> bool:
-        ids = [r["item_id"] for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", tid)]
-        with self.lock:
-            ok = self.conn.execute("DELETE FROM tags WHERE id=?", (tid,)).rowcount > 0
+    def delete_tag(self, uid, tid) -> bool:
+        ids = [r["item_id"] for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=? AND tag_id IN "
+                                            "(SELECT id FROM tags WHERE user_id=?)", tid, uid)]
+        ok = self.n("DELETE FROM tags WHERE id=? AND user_id=?", tid, uid) > 0
         for i in ids:
             self.reindex(i)
         return ok
 
     # ---- items ----
-    def create_item(self, uid_unused=None, *, title="", body="", kind="note", url=None, source="web", local_only=False,
+    def owns(self, uid, iid) -> bool:
+        return self.q1("SELECT 1 x FROM items WHERE id=? AND user_id=?", iid, uid) is not None
+
+    def item_owner(self, iid):
+        """For the background worker only (it is handed an id from our own queue)."""
+        r = self.q1("SELECT user_id FROM items WHERE id=?", iid)
+        return r["user_id"] if r else None
+
+    def create_item(self, uid, *, title="", body="", kind="note", url=None, source="web", local_only=False,
                     status="ready", parent_id=None, checklist: list[str] | None = None) -> int:
+        if parent_id is not None and not self.owns(uid, parent_id):
+            raise ValueError("parent item not found")
         ts = now_iso()
         with self.tx():
-            iid = self.x("INSERT INTO items(parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at)"
-                         " VALUES(?,?,?,?,?,?,?,?,?,?)", parent_id, title, body, kind, url, source, int(local_only), status, ts, ts)
+            iid = self.x("INSERT INTO items(user_id,parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at)"
+                         " VALUES(?,?,?,?,?,?,?,?,?,?,?)", uid, parent_id, title, body, kind, url, source, int(local_only), status, ts, ts)
             for pos, t in enumerate(checklist or []):
                 self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, t, pos)
         return iid
 
-    def update_item(self, iid, **fields):
+    def update_item(self, uid, iid, **fields) -> bool:
         fields = {k: v for k, v in fields.items() if k in ITEM_COLS}
+        if "parent_id" in fields and fields["parent_id"] is not None and not self.owns(uid, fields["parent_id"]):
+            raise ValueError("parent item not found")
         if "meta" in fields and not isinstance(fields["meta"], str):
             fields["meta"] = json.dumps(fields["meta"])
         for k in ("pinned", "done", "archived", "local_only"):
             if k in fields:
                 fields[k] = int(bool(fields[k]))
-        if fields:
-            cols = ", ".join(f"{k}=?" for k in fields)
-            self.x(f"UPDATE items SET {cols}, updated_at=? WHERE id=?", *fields.values(), now_iso(), iid)
+        cols = "".join(f"{k}=?, " for k in fields)
+        if not self.n(f"UPDATE items SET {cols}updated_at=? WHERE id=? AND user_id=?", *fields.values(), now_iso(), iid, uid):
+            return False
         self.reindex(iid)
+        return True
 
-    def add_asset(self, item_id, asset_id, stored_name, original_name, mime, size, kind):
+    def add_asset(self, uid, item_id, asset_id, stored_name, original_name, mime, size, kind):
+        if not self.owns(uid, item_id):
+            raise ValueError("item not found")
         self.x("INSERT INTO assets VALUES(?,?,?,?,?,?,?)", asset_id, item_id, stored_name, original_name, mime, size, kind)
 
-    def get_asset(self, asset_id):
-        return self.q1("SELECT a.*, i.deleted_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=?", asset_id)
+    def get_asset(self, uid, asset_id):
+        return self.q1("SELECT a.*, i.deleted_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.user_id=?", asset_id, uid)
 
-    def get_item(self, iid, full=True):
-        r = self.q1("SELECT * FROM items WHERE id=?", iid)
+    def get_item(self, uid, iid, full=True):
+        r = self.q1("SELECT * FROM items WHERE id=? AND user_id=?", iid, uid)
         return self._hydrate([r], full)[0] if r else None
 
     def _hydrate(self, rows, full=True):
@@ -285,8 +505,9 @@ class Repo:
         return out
 
     @staticmethod
-    def _filter(f: dict):
-        w, p = [], []
+    def _filter(uid: int, f: dict):
+        """WHERE clause for items `i`. The owner test is always first, so ownership is applied before any ranking/limit."""
+        w, p = ["i.user_id=?"], [uid]
         if f.get("trash"):
             w.append("i.deleted_at IS NOT NULL")
         else:
@@ -304,7 +525,7 @@ class Repo:
         if f.get("exclude_local_only"):
             w.append("i.local_only=0")
         if f.get("tag"):
-            w.append("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.name=?)")
+            w.append("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.name=? AND t.user_id=i.user_id)")
             p.append(f["tag"])
         if f.get("no_tag"):  # no user-applied tags (automatic #web/#note etc. don't count)
             w.append("NOT EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id AND it.auto=0)")
@@ -316,21 +537,21 @@ class Repo:
             p.append(f["end"])
         return " AND ".join(w), p
 
-    def list_items(self, f: dict, limit=50, offset=0):
-        w, p = self._filter(f)
+    def list_items(self, uid, f: dict, limit=50, offset=0):
+        w, p = self._filter(uid, f)
         order = "i.deleted_at DESC" if f.get("trash") else "i.pinned DESC, i.created_at DESC, i.id DESC"
         rows = self.q(f"SELECT i.* FROM items i WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?", *p, limit, offset)
         return self._hydrate(rows, full=False)
 
-    def items_by_ids(self, ids, full=False):
+    def items_by_ids(self, uid, ids, full=False):
         if not ids:
             return []
-        rows = self.q(f"SELECT * FROM items WHERE id IN ({','.join('?' * len(ids))})", *ids)
+        rows = self.q(f"SELECT * FROM items WHERE user_id=? AND id IN ({','.join('?' * len(ids))})", uid, *ids)
         by = {r["id"]: r for r in self._hydrate(rows, full)}
         return [by[i] for i in ids if i in by]
 
-    def fts_ids(self, match: str, f: dict, limit=100) -> list[int]:
-        w, p = self._filter(f)
+    def fts_ids(self, uid, match: str, f: dict, limit=100) -> list[int]:
+        w, p = self._filter(uid, f)
         try:
             rows = self.q(f"SELECT i.id FROM items_fts JOIN items i ON i.id=items_fts.rowid WHERE items_fts MATCH ? AND {w} "
                           f"ORDER BY bm25(items_fts) LIMIT ?", match, *p, limit)
@@ -338,19 +559,20 @@ class Repo:
             return []
         return [r["id"] for r in rows]
 
-    def embedding_rows(self, f: dict):
-        w, p = self._filter(f)
+    def embedding_rows(self, uid, f: dict):
+        w, p = self._filter(uid, f)
         rows = self.q(f"SELECT i.id, i.embedding FROM items i WHERE i.embedding IS NOT NULL AND {w}", *p)
         return [(r["id"], np.frombuffer(r["embedding"], dtype=np.float32)) for r in rows]
 
+    # The next three take a bare item id: worker/internal use after the caller has established ownership.
     def set_embedding(self, iid, vec):
         self.x("UPDATE items SET embedding=? WHERE id=?", np.asarray(vec, dtype=np.float32).tobytes(), iid)
 
     def embed_text(self, iid) -> str:
-        r = self.q1("SELECT title, body, content FROM items WHERE id=?", iid)
+        r = self.q1("SELECT title, body, content, user_id FROM items WHERE id=?", iid)
         if not r:
             return ""
-        tags = " ".join(self.manual_tags(iid))
+        tags = " ".join(self.manual_tags(r["user_id"], iid))
         checks = " ".join(c["text"] for c in self.q("SELECT text FROM checklist_items WHERE item_id=?", iid))
         return f"{r['title']}\n{r['body']}\n{checks}\n{r['content'][:2000]}\n{tags}".strip()
 
@@ -364,50 +586,48 @@ class Repo:
                 self.conn.execute("INSERT INTO items_fts(rowid,title,body,content,tags) VALUES(?,?,?,?,?)",
                                   (iid, r["title"], r["body"] + " " + checks, r["content"], tags))
 
-    def soft_delete(self, iid) -> bool:
-        with self.lock:
-            return self.conn.execute("UPDATE items SET deleted_at=? WHERE id=? AND deleted_at IS NULL", (now_iso(), iid)).rowcount > 0
+    def soft_delete(self, uid, iid) -> bool:
+        return self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), iid, uid) > 0
 
-    def restore(self, iid) -> bool:
-        with self.lock:
-            return self.conn.execute("UPDATE items SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL", (iid,)).rowcount > 0
+    def restore(self, uid, iid) -> bool:
+        return self.n("UPDATE items SET deleted_at=NULL WHERE id=? AND user_id=? AND deleted_at IS NOT NULL", iid, uid) > 0
 
-    def hard_delete(self, ids) -> list[str]:
-        """Delete items; returns stored filenames of their assets for the caller to unlink."""
+    def hard_delete(self, uid, ids) -> list[str]:
+        """Delete the user's items; returns stored filenames of their assets for the caller to unlink."""
         files = []
         for iid in ids:
+            if not self.owns(uid, iid):
+                continue
             files += [a["stored_name"] for a in self.q("SELECT stored_name FROM assets WHERE item_id=?", iid)]
             with self.lock:
                 self.conn.execute("DELETE FROM items_fts WHERE rowid=?", (iid,))
-                self.conn.execute("DELETE FROM items WHERE id=?", (iid,))
+                self.conn.execute("DELETE FROM items WHERE id=? AND user_id=?", (iid, uid))
         return files
 
-    def expired_trash_ids(self) -> list[int]:
+    def expired_trash(self) -> list[tuple[int, int]]:
+        """(user_id, item_id) of every user's trash past retention: scheduler only."""
         cutoff = (datetime.now(UTC) - timedelta(days=TRASH_DAYS)).isoformat(timespec="seconds")
-        return [r["id"] for r in self.q("SELECT id FROM items WHERE deleted_at IS NOT NULL AND deleted_at<?", cutoff)]
+        return [(r["user_id"], r["id"]) for r in self.q("SELECT id, user_id FROM items WHERE deleted_at IS NOT NULL AND deleted_at<?", cutoff)]
 
     def pending_item_ids(self):
         return [r["id"] for r in self.q("SELECT id FROM items WHERE processing_status IN ('pending','processing') AND deleted_at IS NULL")]
 
-    def counts(self):
-        r = self.q1("SELECT COUNT(*) FILTER (WHERE deleted_at IS NULL) items, COUNT(*) FILTER (WHERE deleted_at IS NOT NULL) trashed,"
-                    " COUNT(*) FILTER (WHERE embedding IS NOT NULL AND deleted_at IS NULL) embedded,"
-                    " COUNT(*) FILTER (WHERE processing_status IN ('pending','processing')) processing FROM items")
-        r["reminders_pending"] = self.q1("SELECT COUNT(*) n FROM reminders WHERE status='pending'")["n"]
-        return r
+    # ---- checklist (every method checks the item belongs to uid) ----
+    def checklist(self, uid, iid):
+        return self.q("SELECT c.id,c.text,c.done,c.position FROM checklist_items c JOIN items i ON i.id=c.item_id "
+                      "WHERE c.item_id=? AND i.user_id=? ORDER BY c.position,c.id", iid, uid)
 
-    # ---- checklist ----
-    def checklist(self, iid):
-        return self.q("SELECT id,text,done,position FROM checklist_items WHERE item_id=? ORDER BY position,id", iid)
-
-    def add_check(self, iid, text) -> int:
+    def add_check(self, uid, iid, text) -> int | None:
+        if not self.owns(uid, iid):
+            return None
         pos = self.q1("SELECT COALESCE(MAX(position),-1)+1 p FROM checklist_items WHERE item_id=?", iid)["p"]
         cid = self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, text, pos)
         self.touch(iid)
         return cid
 
-    def update_check(self, iid, cid, text=None, done=None, toggle=False) -> bool:
-        r = self.q1("SELECT * FROM checklist_items WHERE id=? AND item_id=?", cid, iid)
+    def update_check(self, uid, iid, cid, text=None, done=None, toggle=False) -> bool:
+        r = self.q1("SELECT c.* FROM checklist_items c JOIN items i ON i.id=c.item_id WHERE c.id=? AND c.item_id=? AND i.user_id=?",
+                    cid, iid, uid)
         if not r:
             return False
         done = (not r["done"]) if toggle else (r["done"] if done is None else done)
@@ -415,13 +635,16 @@ class Repo:
         self.touch(iid)
         return True
 
-    def delete_check(self, iid, cid) -> bool:
-        with self.lock:
-            ok = self.conn.execute("DELETE FROM checklist_items WHERE id=? AND item_id=?", (cid, iid)).rowcount > 0
-        self.touch(iid)
+    def delete_check(self, uid, iid, cid) -> bool:
+        ok = self.n("DELETE FROM checklist_items WHERE id=? AND item_id=? AND item_id IN (SELECT id FROM items WHERE user_id=?)",
+                    cid, iid, uid) > 0
+        if ok:
+            self.touch(iid)
         return ok
 
-    def replace_checklist(self, iid, texts: list[str]):
+    def replace_checklist(self, uid, iid, texts: list[str]):
+        if not self.owns(uid, iid):
+            return
         with self.tx():
             self.x("DELETE FROM checklist_items WHERE item_id=?", iid)
             for pos, t in enumerate(texts):
@@ -433,45 +656,59 @@ class Repo:
         self.reindex(iid)
 
     # ---- reminders ----
-    def create_reminder(self, title, due_at, item_id=None) -> int:
-        return self.x("INSERT INTO reminders(item_id,title,due_at,created_at) VALUES(?,?,?,?)", item_id, title, due_at, now_iso())
+    def create_reminder(self, uid, title, due_at, item_id=None) -> int:
+        if item_id is not None and not self.owns(uid, item_id):
+            raise ValueError("item not found")
+        return self.x("INSERT INTO reminders(user_id,item_id,title,due_at,created_at) VALUES(?,?,?,?,?)", uid, item_id, title, due_at, now_iso())
 
-    def get_reminder(self, rid):
-        return self.q1("SELECT * FROM reminders WHERE id=?", rid)
+    def get_reminder(self, uid, rid):
+        return self.q1("SELECT * FROM reminders WHERE id=? AND user_id=?", rid, uid)
 
-    def list_reminders(self, upcoming: bool):
+    def list_reminders(self, uid, upcoming: bool):
         if upcoming:
-            return self.q("SELECT * FROM reminders WHERE status='pending' ORDER BY due_at")
-        return self.q("SELECT * FROM reminders WHERE status!='pending' ORDER BY due_at DESC")
+            return self.q("SELECT * FROM reminders WHERE user_id=? AND status='pending' ORDER BY due_at", uid)
+        return self.q("SELECT * FROM reminders WHERE user_id=? AND status!='pending' ORDER BY due_at DESC", uid)
 
-    def update_reminder(self, rid, **fields):
-        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at", "item_id")}
-        if fields:
-            self.x(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=?", *fields.values(), rid)
+    def update_reminder(self, uid, rid, **fields) -> bool:
+        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at")}
+        if not fields:
+            return self.get_reminder(uid, rid) is not None
+        return self.n(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=? AND user_id=?", *fields.values(), rid, uid) > 0
 
-    def delete_reminder(self, rid) -> bool:
-        with self.lock:
-            return self.conn.execute("DELETE FROM reminders WHERE id=?", (rid,)).rowcount > 0
+    def delete_reminder(self, uid, rid) -> bool:
+        return self.n("DELETE FROM reminders WHERE id=? AND user_id=?", rid, uid) > 0
 
     def due_reminders(self, now):
-        return self.q("SELECT * FROM reminders WHERE status='pending' AND due_at<=? ORDER BY due_at", now)
+        """Every enabled user's due reminders (scheduler only); each row carries its owner in user_id."""
+        return self.q("SELECT r.* FROM reminders r JOIN users u ON u.id=r.user_id WHERE u.disabled=0 AND r.status='pending' "
+                      "AND r.due_at<=? ORDER BY r.due_at", now)
 
     # ---- AI audit ----
-    def audit_ai(self, provider, action, item_ids, ok):
-        self.x("INSERT INTO ai_audit_logs(ts,provider,action,item_ids,ok) VALUES(?,?,?,?,?)",
-               now_iso(), provider, action, json.dumps(item_ids), int(ok))
+    def audit_ai(self, uid, provider, action, item_ids, ok):
+        self.x("INSERT INTO ai_audit_logs(user_id,ts,provider,action,item_ids,ok) VALUES(?,?,?,?,?,?)",
+               uid, now_iso(), provider, action, json.dumps(item_ids), int(ok))
 
 
 class _Tx:
+    """Re-entrant: an inner `with tx()` joins the outer transaction; any exception rolls everything back."""
+
     def __init__(self, repo):
         self.r = repo
 
     def __enter__(self):
         self.r.lock.acquire()
-        self.r.conn.execute("BEGIN")
+        d = getattr(self.r, "_depth", 0)
+        if d == 0:
+            self.r.conn.execute("BEGIN")
+        self.r._depth = d + 1
 
     def __exit__(self, et, *_):
+        self.r._depth -= 1
         try:
-            self.r.conn.execute("ROLLBACK" if et else "COMMIT")
+            if et:
+                self.r._failed = True
+            if self.r._depth == 0:
+                bad, self.r._failed = getattr(self.r, "_failed", False), False
+                self.r.conn.execute("ROLLBACK" if bad else "COMMIT")
         finally:
             self.r.lock.release()

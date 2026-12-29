@@ -11,8 +11,9 @@ ALL_SCOPES = {"capture:write", "read", "admin"}
 @dataclass
 class Principal:
     user_id: int
-    scopes: set
+    scopes: set  # token scopes: what a token may do inside its OWNER's library ("admin" = full access to that library)
     via: str  # "cookie" | "token"
+    is_admin: bool = False  # server administrator (a property of the account, never of a token scope)
 
 
 def get_state(request: Request) -> AppState:
@@ -28,15 +29,17 @@ def principal(request: Request, state: AppState = Depends(get_state)) -> Princip
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         t = state.repo.api_token_by_hash(security.hash_token(auth[7:].strip()))
-        if t:
-            return Principal(t["user_id"], set(t["scopes"].split(",")), "token")
-        raise HTTPException(401, "invalid or revoked token")
+        u = state.repo.get_user(t["user_id"]) if t else None
+        if not u or u["disabled"]:
+            raise HTTPException(401, "invalid or revoked token")
+        return Principal(u["id"], set(t["scopes"].split(",")), "token", bool(u["is_admin"]))
     cookie = security.session_cookie(request)
     uid = state.repo.session_user(security.hash_token(cookie)) if cookie else None
-    if uid is None:
+    u = state.repo.get_user(uid) if uid else None
+    if not u or u["disabled"]:
         raise HTTPException(401, "authentication required")
     check_origin(request)  # CSRF: only cookie auth is ambient, so only it needs the origin check
-    return Principal(uid, set(ALL_SCOPES), "cookie")
+    return Principal(u["id"], set(ALL_SCOPES), "cookie", bool(u["is_admin"]))
 
 
 def require(scope: str):
@@ -45,3 +48,17 @@ def require(scope: str):
             raise HTTPException(403, f"token lacks '{scope}' scope")
         return p
     return dep
+
+
+def session_user(p: Principal = Depends(principal)) -> Principal:
+    """Account-level actions (password, user management) need a real signed-in session, not an API token."""
+    if p.via != "cookie":
+        raise HTTPException(403, "sign in with a browser session for this action")
+    return p
+
+
+def require_admin(p: Principal = Depends(session_user)) -> Principal:
+    """Server administrator only. Does NOT grant access to anyone's library."""
+    if not p.is_admin:
+        raise HTTPException(403, "administrator only")
+    return p

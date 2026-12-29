@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import security
-from ..deps import Principal, check_origin, get_state, principal, require
+from ..deps import Principal, check_origin, get_state, principal, require, session_user
 from ..service import AppState
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -14,6 +14,11 @@ _DUMMY = security.hash_password("dummy-password-for-timing")
 class Creds(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
 
 
 class TokenIn(BaseModel):
@@ -42,7 +47,7 @@ def setup(body: Creds, request: Request, resp: Response, state: AppState = Depen
     with state.repo.lock:  # first-run only; atomic with the insert
         if state.repo.user_count() > 0:
             raise HTTPException(409, "setup already completed")
-        uid = state.repo.create_user(body.username.strip(), security.hash_password(body.password))
+        uid = state.repo.create_user(body.username.strip(), security.hash_password(body.password), admin=True)  # first account = administrator
     _login(state, resp, uid)
     return {"id": uid, "username": body.username.strip()}
 
@@ -56,7 +61,7 @@ def login(body: Creds, request: Request, resp: Response, state: AppState = Depen
         raise HTTPException(429, "too many failed attempts; try again later")
     u = state.repo.get_user_by_name(body.username.strip())
     ok = security.verify_password(u["password_hash"] if u else _DUMMY, body.password)
-    if not (u and ok):
+    if not (u and ok) or u["disabled"]:  # same answer for disabled accounts: no account probing
         for k in keys:
             state.limiter.fail(k)
         raise HTTPException(401, "invalid credentials")
@@ -79,7 +84,25 @@ def logout(request: Request, resp: Response, state: AppState = Depends(get_state
 
 @router.get("/me")
 def me(p: Principal = Depends(principal), state: AppState = Depends(get_state)):
-    return {**state.repo.get_user(p.user_id), "scopes": sorted(p.scopes), "via": p.via}
+    return {**state.repo.get_user(p.user_id), "scopes": sorted(p.scopes), "via": p.via,
+            "mappings": state.repo.mappings(p.user_id)}
+
+
+@router.post("/password")
+def change_password(body: PasswordChange, request: Request, resp: Response, p: Principal = Depends(session_user),
+                    state: AppState = Depends(get_state)):
+    key = f"pw:{p.user_id}"
+    if state.limiter.blocked(key):
+        raise HTTPException(429, "too many failed attempts; try again later")
+    if not security.verify_password(state.repo.get_user_pw(p.user_id)["password_hash"], body.current_password):
+        state.limiter.fail(key)
+        raise HTTPException(403, "current password is incorrect")
+    if len(body.new_password) < 10:
+        raise HTTPException(422, "password must be at least 10 characters")
+    state.limiter.reset(key)
+    state.repo.set_password(p.user_id, security.hash_password(body.new_password))  # ends every session, including this one
+    _login(state, resp, p.user_id)
+    return {"ok": True}
 
 
 @router.get("/tokens")
