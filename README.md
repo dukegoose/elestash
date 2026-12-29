@@ -66,6 +66,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
 - **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
 - **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
+- **Update notice**: administrators see a small "update available" button beside the logo when a newer version is on GitHub. The server checks once a day by fetching one public version file; no data about you or your server is sent. Turn it off with `ELESTASH_UPDATE_CHECK=false`.
 - **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
 - **Ask your library** (optional, off by default): ask questions in plain language and get answers with source items, using any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked **Local only** are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
 
@@ -117,7 +118,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 ### Prerequisites
 
 - **To run**: Docker with Docker Compose (`docker compose`). The published image is `linux/amd64` only.
-- **Internet access**: needed to download the image and, on first use, the search and speech models.
+- **Internet access**: needed to download the image and, on first use, the search and speech models. Afterwards the server makes a few optional outbound requests: link previews, the daily update check, and any AI or chat connector you enable.
 - **A free port**: the default is `27246`.
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
@@ -157,6 +158,7 @@ services:
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
       ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}  # true = never fetch link previews
+      ELESTASH_UPDATE_CHECK: ${ELESTASH_UPDATE_CHECK:-true}  # false = never check GitHub for a newer version
       ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}        # true once served over HTTPS
       ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}    # true exposes /api/docs
       ELESTASH_TRUSTED_PROXIES: ${ELESTASH_TRUSTED_PROXIES:-}         # reverse proxy IPs/CIDRs; blank = ignore forwarded headers
@@ -367,6 +369,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_ENABLE_API_DOCS` | `false` | Serve the interactive API docs at `/api/docs` and `/api/openapi.json`. |
 | `ELESTASH_VAPID_SUBJECT` | `mailto:admin@example.com` | `mailto:` or `https://` contact for Web Push. An empty value uses the default. |
 | `ELESTASH_ALLOW_PROXY_NETS` | empty | Comma-separated CIDR ranges that Elestash may fetch from in addition to public addresses, for example a proxy network. **Warning:** this can let Elestash reach private networks. Leave it empty unless you need it. |
+| `ELESTASH_UPDATE_CHECK` | `true` | Once a day (and shortly after startup) the server downloads the latest version number from `raw.githubusercontent.com` (a public file, under 4 KB, no redirects followed) so administrators can see "update available". It sends no cookies, accounts, identifiers or your version. Set `false` to make no such request. |
 | `ELESTASH_DISABLE_BACKGROUND` | `false` | Advanced, for tests and operations: turns off the background worker, connectors and reminder scheduler. Keep `false` for normal use. |
 
 Email, Telegram, Slack and AI provider settings are configured in the web UI (Settings), not in environment variables. Models are downloaded into the data folder on first use, so the server needs internet access once.

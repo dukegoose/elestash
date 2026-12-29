@@ -1,3 +1,4 @@
+import type { UpdateInfo } from "./updateNotice";
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
 export type Tag = { name: string; color: string; auto: boolean };
 export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string };
@@ -63,6 +64,7 @@ export const api = {
   login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
   logout: () => req("POST", "/api/v1/auth/logout"),
   me: () => get<Me>("/api/v1/auth/me"),
+  updateStatus: () => get<UpdateInfo>("/api/v1/update"), // administrator only; cached server-side, never triggers a fetch
   changePassword: (current_password: string, new_password: string) => req("POST", "/api/v1/auth/password", { current_password, new_password }),
   users: () => get<{ users: UserRow[] }>("/api/v1/users").then((r) => r.users),
   createUser: (username: string, password: string) => req<UserRow>("POST", "/api/v1/users", { username, password }),

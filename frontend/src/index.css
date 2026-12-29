@@ -10,6 +10,10 @@
   --chrome: rgba(53,53,55,0.78); --ink: #EEF1E8; --mute: #B0B3A8; --accent: #A4B598; --on-accent: #1F1F21; --danger: #FF8A80;
   --shadow: none; color-scheme: dark;
 }
+/* Update notice tokens. Default light/dark are exact; extra palettes derive from their own accent/ink/canvas. */
+:root { --upd-bg: var(--accent); --upd-fg: var(--on-accent); --upd-hover: #465340; --upd-tip-bg: #303A2A; --upd-tip-fg: #fff; }
+.dark { --upd-hover: #BAC8B0; --upd-tip-bg: #EEF1E8; --upd-tip-fg: #262628; }
+[data-palette] { --upd-hover: color-mix(in srgb, var(--accent) 80%, var(--ink)); --upd-tip-bg: var(--ink); --upd-tip-fg: var(--canvas); }
 [data-palette="ink"] { --canvas: #000; --card: #0B0B0C; --sunk: #17171A; --ink: #EDEDED; --mute: #8E8E93; --accent: #8FA8FF; --on-accent: #000; --danger: #FF8A80; --chrome: rgba(11,11,12,0.78); }
 [data-palette="navy"] { --canvas: #0B1426; --card: #122039; --sunk: #1B2D4D; --ink: #E6ECF7; --mute: #8FA3C4; --accent: #5AA9FF; --on-accent: #0B1426; --danger: #FF8A80; --chrome: rgba(18,32,57,0.78); }
 [data-palette="cream"] { --canvas: #F6F0E1; --card: #FFFBF0; --sunk: #EFE6D0; --ink: #3B3226; --mute: #7A6E5C; --accent: #A8570F; --on-accent: #fff; --danger: #B3261E; --line: rgba(59,50,38,0.14); --chrome: rgba(255,251,240,0.78); }
@@ -44,6 +48,13 @@ h1, h2, h3 { letter-spacing: -0.022em; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .logo-home { display: flex; border-radius: 6px; }
 @media (min-width: 64rem) { .logo-home.lg\:hidden { display: none; } }
+.upd-pill { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 2px; height: 24px; padding: 0 7px 0 5px; border-radius: 999px;
+  background: var(--upd-bg); color: var(--upd-fg); font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
+.upd-pill:hover { background: var(--upd-hover); }
+.upd-tip { position: absolute; z-index: 40; left: 12px; top: 60px; width: 215px; padding: 8px 11px; border-radius: 9px; font-size: 12px; line-height: 17px; white-space: nowrap;
+  background: var(--upd-tip-bg); color: var(--upd-tip-fg); box-shadow: 0 5px 14px rgba(0,0,0,.18); pointer-events: none; }
+.upd-tip b { display: block; font-weight: 600; }
+.upd-tip::before { content: ""; position: absolute; top: -5px; left: var(--upd-arrow, 143px); width: 10px; height: 10px; background: var(--upd-tip-bg); transform: rotate(45deg); border-radius: 2px; }
 .logo-home:focus-visible { outline: none; background: color-mix(in srgb, var(--accent) 14%, transparent); }
 /* Composer: no square outline; the rounded card shows keyboard focus via its border (same 1px width, no shift). */
 #composer:focus, #composer:focus-visible { outline: none; }

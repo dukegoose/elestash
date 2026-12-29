@@ -54,7 +54,7 @@ def world(client, bob):
 
 # ---------- route enumeration: a new endpoint must be classified here or this test fails ----------
 PUBLIC = {"GET /health", "GET /api/v1/extension/info", "POST /api/v1/extension/pair", "GET /api/v1/auth/setup-status", "POST /api/v1/auth/setup", "POST /api/v1/auth/login", "POST /api/v1/auth/logout"}
-ADMIN_ONLY = {"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{uid}/disable", "POST /api/v1/users/{uid}/enable",
+ADMIN_ONLY = {"GET /api/v1/update", "GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{uid}/disable", "POST /api/v1/users/{uid}/enable",
               "POST /api/v1/users/{uid}/password", "DELETE /api/v1/users/{uid}", "PUT /api/v1/users/{uid}/mappings",
               "PUT /api/v1/settings/connectors/{name}", "POST /api/v1/settings/test-ai"}
 # endpoints that take someone else's object id: user B must get 404 for user A's id

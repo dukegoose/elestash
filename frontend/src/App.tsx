@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X, ArrowUp } from "lucide-react";
 import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
 import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
@@ -12,6 +12,7 @@ import { Logo, ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
 import { HelpView, PrintButton, Tour } from "./Extras";
 import { fetchAll } from "./fetchAll";
+import { openChangelog, pending, pollUpdate, updateLabel, updateLines, type UpdateInfo } from "./updateNotice";
 import { AskView, RemindersView, SettingsView } from "./Views";
 
 type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
@@ -63,6 +64,20 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const closeTour = () => { localStorage.setItem("tourSeen", "1"); setTour(false); };
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  // Update notice: administrators only; reads the server's cached daily check. Shell remounts per sign-in, so nothing leaks between users.
+  const [upn, setUpn] = useState<UpdateInfo | null>(null), [tip, setTip] = useState(false), [arrow, setArrow] = useState(143), updBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let stop = () => {}, dead = false;
+    api.me().then((m) => { if (m.is_admin && !dead) stop = pollUpdate(api.updateStatus, setUpn); }).catch(() => {});
+    return () => { dead = true; stop(); };
+  }, []);
+  useEffect(() => {
+    if (!tip) return;
+    const k = (e: KeyboardEvent) => e.key === "Escape" && setTip(false);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [tip]);
+  const showTip = () => { const b = updBtn.current; if (b) setArrow(Math.max(10, Math.min(195, b.offsetLeft + b.offsetWidth / 2 - 17))); setTip(true); };
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
 
   const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
@@ -219,11 +234,17 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     <div className="flex h-full">
       {tour && <Tour onClose={closeTour} />}
       {/* Sidebar (desktop) */}
-      <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
+      <aside className="frost relative hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
         <div className="flex items-center gap-2 px-5 pb-3 pt-5">
           <button type="button" aria-label="Go to main view" onClick={home} className="logo-home cursor-pointer"><Logo className="h-8" /></button>
-          <span className="tnum text-xs text-mute">v{__APP_VERSION__}</span>
+          {pending(upn) ? (
+            <button type="button" ref={updBtn} className="upd-pill tnum" aria-label={updateLabel(upn)} onClick={openChangelog}
+              onMouseEnter={showTip} onMouseLeave={() => setTip(false)} onFocus={showTip} onBlur={() => setTip(false)}>
+              <ArrowUp size={12} strokeWidth={2.5} aria-hidden="true" /><span>v{upn.latest}</span>
+            </button>
+          ) : <span className="tnum text-xs text-mute">v{__APP_VERSION__}</span>}
         </div>
+        {tip && pending(upn) && <div className="upd-tip" aria-hidden="true" style={{ "--upd-arrow": `${arrow}px` } as React.CSSProperties}><b>{updateLines(upn)[0]}</b>{updateLines(upn)[1]}</div>}
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
           {NAV.map(([v, l, I]) => navBtn(v, l, I))}
           {navBtn("ask", "Ask Your Library", Sparkles)}
