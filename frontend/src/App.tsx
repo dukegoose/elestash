@@ -210,8 +210,9 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       {tour && <Tour onClose={closeTour} />}
       {/* Sidebar (desktop) */}
       <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
-        <div className="px-5 pb-3 pt-5">
+        <div className="flex items-center gap-2 px-5 pb-3 pt-5">
           <Logo className="h-8" />
+          <span className="tnum text-xs text-mute">v{__APP_VERSION__}</span>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
           {NAV.map(([v, l, I]) => navBtn(v, l, I))}

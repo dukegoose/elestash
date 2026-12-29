@@ -515,6 +515,9 @@ Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `fronte
 
 ### Unreleased
 
+**Sidebar**
+- The desktop sidebar shows the app version (for example `v0.3.0`) next to the logo.
+
 **Cards**
 - Restyled cards: content comes first, followed by a quiet footer with tags, date, source and status.
 - Note cards and the note drawer no longer show titles. Other item types show a title only when it adds information, such as a link preview title or an email subject.

@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Version in the sidebar
+- The desktop sidebar shows the app version (for example `v0.3.0`) next to the logo.
+
 ### Restyled cards with a quiet footer
 - Note cards and the note drawer no longer show titles. Other item types show a title only when it adds information, such as a link preview title or an email subject.
 - Cards put content first, followed by a quiet footer with tags, date, source and status.
