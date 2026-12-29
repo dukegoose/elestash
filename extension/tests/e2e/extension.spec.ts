@@ -86,6 +86,8 @@ const stashFromPopup = async (popup: Page) => popup.getByRole("button", { name: 
 const flush = (p: Page) => p.evaluate(() => chrome.runtime.sendMessage({ type: "queue-flush", force: true }));
 
 test.beforeAll(async () => {
+  // Docker mode builds the image inside start(); that took ~3 minutes on CI, well past the 90s default.
+  test.setTimeout(300_000);
   const port = await freePort();
   server = createTestServer(port);
   const fport = await freePort();
@@ -112,6 +114,10 @@ test.beforeAll(async () => {
   });
   sw = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   extId = new URL(sw.url()).host;
+  // On install the extension opens its options page itself. Let it finish loading so it cannot interrupt a later navigation.
+  const autoOptions = () => context.pages().find((p) => p.url().startsWith(`chrome-extension://${extId}/options.html`));
+  await expect.poll(autoOptions, { timeout: 30_000 }).toBeTruthy();
+  await autoOptions()!.waitForLoadState("load");
 
   const track = (url: string, by: string) => { if (/^https?:/.test(url)) seen.push({ url, by }); };
   // A navigation request can be seen before its frame exists, and r.frame() then throws. Retry once the request has settled; if the frame is still gone, attribute it to the extension (conservative).

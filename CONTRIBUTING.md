@@ -10,7 +10,7 @@ Thanks for your interest in Elestash. This guide covers how to set up a developm
 
 ## Getting started
 
-Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22, and ffmpeg (for media processing).
+Requirements: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 26, and ffmpeg (for media processing).
 
 ```bash
 uv sync

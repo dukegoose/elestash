@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.0-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.1-596852.svg)](#changelog)
 
-**Current version:** `0.3.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.3.1` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -54,11 +54,11 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
 
 ### Browser extension
-- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. To install it yourself, follow the [manual installation guide](extension/README.md#install-a-build-manually).
+- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. [Download the browser extension](https://github.com/dukegoose/elestash/releases) from GitHub Releases, then follow the [manual installation guide](docs/BROWSER_EXTENSION.md#install).
 - **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
 - **Default tags**: add default tags to every capture, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
 - **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
-- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
+- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
 
 ### Search and content processing
 - **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.
@@ -87,6 +87,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
 - **Keyboard shortcuts**: **N** starts a new capture, **Ctrl+K** or **Cmd+K** opens search, and **Ctrl+Enter** or **Cmd+Enter** stashes what you wrote.
 - **Print / PDF**: print the items matching the current filters as a Letter page, 4×6 index cards or an 80 mm receipt roll, or save them as a PDF from the browser print dialog.
+- **Return to the main view**: click the Elestash logo to go back to all items from Settings or anywhere else, closing any open item and clearing search and filters. The desktop sidebar also shows the app version next to the logo.
 - **Help and tour**: a Help page in the sidebar, and a welcome tour on the first visit that can be replayed from Settings or Help.
 
 ### Reminders and chat commands
@@ -120,7 +121,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **A free port**: the default is `27246`.
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
-- **To develop**: Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22 and ffmpeg.
+- **To develop**: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 26 and ffmpeg.
 
 ### Quick start with the prebuilt image
 
@@ -179,14 +180,14 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.3.0", "extension_api_version": 1}
+{"status": "ok", "version": "0.3.1", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
 
 ### Build from source
 
-Requires Git and Docker with Compose. The included `docker-compose.yml` also sets the build platform to `linux/amd64`.
+Requires Git and Docker with Compose. The Docker image builds the web app with Node 26 and runs the backend on Python 3.14. The included `docker-compose.yml` also sets the build platform to `linux/amd64`.
 
 ```bash
 git clone https://github.com/dukegoose/elestash.git
@@ -241,7 +242,7 @@ sourdough this week
 
 ### Save from your browser
 
-**1.** Install the extension ([manual installation](extension/README.md#install-a-build-manually)).
+**1.** Install the extension ([manual installation](docs/BROWSER_EXTENSION.md#install)).
 **2.** In Elestash, open **Settings → Browser extension** and create a pairing code.
 **3.** Enter your server address and the code in the extension.
 **4.** On any web page, press **Alt+Shift+E**, add an optional note and tags, and click **Stash**.
@@ -497,6 +498,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Development
 
+Use Python 3.14 and Node 26 for development, matching Docker and CI. Python 3.13 or later remains supported.
+
 ```bash
 uv sync
 uv run pytest -q
@@ -513,7 +516,22 @@ Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `fronte
 
 ## Changelog
 
-### Unreleased
+### 0.3.1 - 2026-12-29
+
+**Dependencies**
+- Docker and CI now use Python 3.14 and Node 26. Python 3.13 or later remains supported.
+- Updated the GitHub Actions used to build, test, and publish the app and browser extension.
+
+**Fixes**
+- Fixed the item list refresh, which failed once more than 200 items were loaded. It now reloads items in pages of up to 200.
+- Web Push responses are no longer read past the size limit.
+
+**Settings**
+- Settings → Browser extension has **Download extension** and **Install steps** links above the pairing code controls.
+
+**Sidebar**
+- Clicking the Elestash logo (desktop or mobile) returns to the main items view from Settings or anywhere else, closes any open item, and clears search and filters.
+- The desktop sidebar shows the app version (for example `v0.3.1`) next to the logo.
 
 **Cards**
 - Restyled cards: content comes first, followed by a quiet footer with tags, date, source and status.

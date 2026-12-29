@@ -181,6 +181,10 @@ function BrowserExtension() {
   const day = (d: string) => new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return (<>
     <Group title="Browser extension" footer="Enter this code in the Save to Elestash extension along with this server's address. A code works once and expires after 10 minutes.">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line px-4 py-3 text-[15px]">
+        <a className="text-accent underline" href="https://github.com/dukegoose/elestash/releases" target="_blank" rel="noopener noreferrer">Download extension</a>
+        <a className="text-accent underline" href="https://github.com/dukegoose/elestash/blob/main/docs/BROWSER_EXTENSION.md#install" target="_blank" rel="noopener noreferrer">Install steps</a>
+      </div>
       <div className="border-b border-line p-4">
         <label className="mb-1 block text-[15px]" htmlFor="ext-name">Device name</label>
         <input id="ext-name" className="input" placeholder="Work laptop Firefox" value={name} maxLength={100} disabled={!!code} onChange={(e) => setName(e.target.value)} />
