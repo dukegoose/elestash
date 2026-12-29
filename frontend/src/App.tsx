@@ -7,7 +7,7 @@ import { ItemCard } from "./Card";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
 import { BulkBar } from "./Bulk";
-import { ThemeSwitch, useToast } from "./ui";
+import { Logo, ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
 import { HelpView, PrintButton, Tour } from "./Extras";
 import { AskView, RemindersView, SettingsView } from "./Views";
@@ -185,7 +185,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
     <button key={v} aria-current={view === v && !sel.length} onClick={() => go(v)}
       className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !sel.length ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
-      <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-white">{remCount}</span>}
+      <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-on-accent">{remCount}</span>}
     </button>
   );
 
@@ -203,8 +203,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       {tour && <Tour onClose={closeTour} />}
       {/* Sidebar (desktop) */}
       <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
-        <div className="flex items-center gap-2 px-5 pb-3 pt-5">
-          <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg" /><span className="text-xl font-semibold tracking-tight">Elestash</span>
+        <div className="px-5 pb-3 pt-5">
+          <Logo className="h-8" />
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
           {NAV.map(([v, l, I]) => navBtn(v, l, I))}
@@ -246,6 +246,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         {/* Header */}
         <header className="frost safe-t sticky top-0 z-20 border-b border-line">
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2.5 lg:px-6">
+            <Logo mark className="h-8 shrink-0 lg:hidden" />
             {isFeed ? searchBar : <h1 className="flex-1 truncate px-1 text-xl font-semibold lg:text-2xl">{title}</h1>}
             <button className="icon-btn !h-11 !w-11 lg:hidden" aria-label="Ask Your Library" onClick={() => go("ask")}><Sparkles size={20} /></button>
             <div className="hidden lg:block"><ThemeSwitch compact /></div>
@@ -295,7 +296,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                     Filtering by {sel.map((x) => `#${x}`).join(", ")}
                     {sel.length > 1 && (
                       <span role="group" aria-label="Match mode" className="inline-flex overflow-hidden rounded-full bg-sunk">
-                        {(["any", "all"] as const).map((m) => <button key={m} aria-pressed={match === m} onClick={() => setMatch(m)} className={`min-h-8 px-3 ${match === m ? "bg-accent text-white" : ""}`}>{m === "any" ? "Any" : "All"}</button>)}
+                        {(["any", "all"] as const).map((m) => <button key={m} aria-pressed={match === m} onClick={() => setMatch(m)} className={`min-h-8 px-3 ${match === m ? "bg-accent text-on-accent" : ""}`}>{m === "any" ? "Any" : "All"}</button>)}
                       </span>
                     )}
                     {sel.length === 1 && tags.find((t) => t.name === sel[0]) && (() => { const t = tags.find((x) => x.name === sel[0])!; return <button className="min-h-8 text-accent" onClick={() => toggleHide(t)}>{t.hidden ? "Unhide tag" : "Hide tag"}</button>; })()}
@@ -331,7 +332,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             <Tab on={view === "all" && !tag} icon={Inbox} label="Feed" onClick={() => { go("all"); scrollTo(0, 0); }} />
             <Tab on={false} icon={Search} label="Search" onClick={() => { go("all"); setTimeout(() => search.current?.focus(), 0); }} />
             <button className="flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs text-accent" aria-label="Capture" onClick={() => setSheet(true)}>
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white"><Plus size={22} /></span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-on-accent"><Plus size={22} /></span>
             </button>
             <Tab on={view === "reminders"} icon={Bell} label="Reminders" badge={remCount} onClick={() => go("reminders")} />
             <Tab on={view === "settings"} icon={Settings} label="Settings" onClick={() => go("settings")} />
@@ -362,11 +363,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 }
 
 const Chip = ({ on, onClick, children, dim }: { on: boolean; onClick: () => void; children: React.ReactNode; dim?: boolean }) => (
-  <button onClick={onClick} aria-pressed={on} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-white" : "bg-sunk"} ${dim ? "opacity-60" : ""}`}>{children}</button>
+  <button onClick={onClick} aria-pressed={on} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-on-accent" : "bg-sunk"} ${dim ? "opacity-60" : ""}`}>{children}</button>
 );
 const Select = ({ label, value, set, opts }: { label: string; value: string; set: (v: string) => void; opts: string[] }) => (
   <select aria-label={`Filter by ${label.toLowerCase()}`} value={value} onChange={(e) => set(e.target.value)}
-    className={`min-h-9 shrink-0 rounded-full px-3 ${value ? "bg-accent text-white" : "bg-sunk"}`}>
+    className={`min-h-9 shrink-0 rounded-full px-3 ${value ? "bg-accent text-on-accent" : "bg-sunk"}`}>
     <option value="">{label}: any</option>{opts.map((o) => <option key={o} value={o}>{o}</option>)}
   </select>
 );
@@ -378,7 +379,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
   const clear = () => { setStart(""); setEnd(""); };
   return (
     <>
-      <span className={`inline-flex min-h-9 shrink-0 items-center rounded-full ${on ? "bg-accent text-white" : "bg-sunk"}`}>
+      <span className={`inline-flex min-h-9 shrink-0 items-center rounded-full ${on ? "bg-accent text-on-accent" : "bg-sunk"}`}>
         <button className="min-h-9 pl-3 pr-3" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
         {on && <button className="min-h-9 pr-3" aria-label="Clear date range" onClick={clear}><X size={14} /></button>}
       </span>
@@ -388,7 +389,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
             <input type="date" className={dateInput} value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} /></label>
           <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs text-mute">To
             <input type="date" className={dateInput} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} /></label>
-          {bad && <p className="w-full text-xs text-[#FF3B30]">End date is before the start date.</p>}
+          {bad && <p className="w-full text-xs text-[var(--danger)]">End date is before the start date.</p>}
           <button className="btn !min-h-9" onClick={clear}>Clear</button>
           <button className="btn !min-h-9 ml-auto" onClick={() => setOpen(false)}>Done</button>
         </div>
@@ -399,7 +400,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
 const Tab = ({ on, icon: I, label, onClick, badge }: { on: boolean; icon: typeof Inbox; label: string; onClick: () => void; badge?: number }) => (
   <button onClick={onClick} aria-current={on} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${on ? "text-accent" : "text-mute"}`}>
     <I size={22} />{label}
-    {!!badge && <span className="tnum absolute right-[22%] top-1.5 rounded-full bg-[#FF3B30] px-1.5 text-[10px] text-white">{badge}</span>}
+    {!!badge && <span className="tnum absolute right-[22%] top-1.5 rounded-full bg-[#B3261E] px-1.5 text-[10px] text-white">{badge}</span>}
   </button>
 );
 

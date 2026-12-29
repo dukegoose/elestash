@@ -32,7 +32,7 @@ export function StatusBadge({ item }: { item: Item }) {
   if (item.tags.some((t) => t.name === "needs-media")) return <span className="pill text-[#FF9500]">Needs Media</span>;
   if (item.processing_status === "pending" || item.processing_status === "processing")
     return <span className="pill text-accent">{media ? "Transcribing…" : "Processing…"}</span>;
-  if (item.processing_status === "error") return <span className="pill text-[#FF3B30]">Failed</span>;
+  if (item.processing_status === "error") return <span className="pill text-[var(--danger)]">Failed</span>;
   return media ? <span className="pill text-[#34C759]">Ready</span> : null;
 }
 

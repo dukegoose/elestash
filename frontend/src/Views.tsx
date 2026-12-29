@@ -81,7 +81,7 @@ export function AskView({ goSettings, onOpen, density }: { goSettings: () => voi
           onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()} />
         <button className="btn btn-primary !min-h-11" disabled={busy || !q.trim()} onClick={ask}>{busy ? "Thinking…" : "Ask"}</button>
       </div>
-      {err && <p role="alert" className="text-sm text-[#FF3B30]">{err}</p>}
+      {err && <p role="alert" className="text-sm text-[var(--danger)]">{err}</p>}
       {res && (
         <>
           <div className="card whitespace-pre-wrap p-5 text-[15px] leading-relaxed">{res.answer}</div>
