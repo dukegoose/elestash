@@ -95,6 +95,15 @@ def parse_checklist(text: str, force: bool = False) -> list[tuple[str, bool]] | 
     return [(l.strip(), False) for l in lines] if force else None
 
 
+PAGE_RE = re.compile(r'(?<!\S)page:(?:"([^"\n]{1,60})"|([\w-]{1,60}))', re.I)
+
+
+def extract_pages(text: str) -> tuple[str, list[str]]:
+    """`page:Name` / `page:"Two words"` tokens in a stash (chat, email, web) -> page names; tokens are removed from the text."""
+    names = [a or b for a, b in PAGE_RE.findall(text or "")]
+    return (re.sub(r"[ \t]{2,}", " ", PAGE_RE.sub("", text)).strip() if names else text), list(dict.fromkeys(names))
+
+
 def sync_auto_tags(repo: Repo, uid: int, iid: int):
     it = repo.q1("SELECT kind, source, url FROM items WHERE id=? AND user_id=?", iid, uid)
     if it:
@@ -103,12 +112,18 @@ def sync_auto_tags(repo: Repo, uid: int, iid: int):
 
 def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None = None, title: str | None = None,
                  tags: list[str] | None = None, source: str = "web", local_only: bool = False, kind: str | None = None,
-                 files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None) -> dict:
+                 files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None,
+                 pages: list[str] | None = None) -> dict:
     """Create an item (+assets) in user `uid`'s library, tag it, and queue/process enrichment. Raises security.UploadError / ValueError."""
     repo, st = state.repo, state.settings
     if source not in SOURCES:
         raise ValueError(f"source must be one of {sorted(SOURCES)}")
     text, title = (text or "").strip(), (title or "").strip()
+    text, p1 = extract_pages(text)
+    title, p2 = extract_pages(title)
+    pages = list(dict.fromkeys([*(pages or []), *p1, *p2]))
+    for n in pages:
+        repo._page_name(n)  # validate before anything is written
     if url and not URL_RE.match(url.strip()):
         raise ValueError("url must be http(s)")
     url = url.strip() if url else None
@@ -153,6 +168,7 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
     sync_auto_tags(repo, uid, iid)
     manual = list(dict.fromkeys([*(tags or []), *extract_hashtags(f"{title} {text}")]))
     repo.add_manual_tags(uid, iid, manual)
+    repo.add_to_pages(uid, iid, pages)
     if sync:
         from .worker import process_item
         process_item(state, iid)

@@ -6,8 +6,10 @@ export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
   pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
   meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null;
-  tags: Tag[]; assets: Asset[]; checklist: Check[];
+  tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[];
 };
+export type PageInfo = { id: number; name: string; color: string; count: number };
+export type UndoRec = { id: number; archived: boolean; deleted_at: string | null; added_tags: string[] };
 export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number };
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
@@ -50,7 +52,7 @@ const qs = (o: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; start?: string; end?: string };
+export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; page?: number; start?: string; end?: string };
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
@@ -88,6 +90,16 @@ export const api = {
   deleteCheck: (id: number, cid: number) => req<Item>("DELETE", `/api/v1/items/${id}/checklist/${cid}`),
   convert: (id: number, to: "note" | "checklist") => req<Item>("POST", `/api/v1/items/${id}/convert`, { to }),
 
+  pages: () => get<{ pages: PageInfo[] }>("/api/v1/pages").then((r) => r.pages),
+  createPage: (name: string) => req<PageInfo>("POST", "/api/v1/pages", { name }),
+  deletePage: (id: number) => req("DELETE", `/api/v1/pages/${id}`),
+  pageItem: (pid: number, iid: number, on = true) => req(on ? "PUT" : "DELETE", `/api/v1/pages/${pid}/items/${iid}`),
+  bulk: (ids: number[], action: "tag" | "archive" | "trash", tags: string[] = []) =>
+    req<{ count: number; undo: UndoRec[] }>("POST", "/api/v1/items/bulk", { ids, action, tags }),
+  bulkUndo: (undo: UndoRec[]) => req("POST", "/api/v1/items/bulk/undo", { undo }),
+  link: (ids: number[]) => req("POST", "/api/v1/items/link", { ids }),
+  unlink: (a: number, b: number) => req("DELETE", `/api/v1/items/${a}/related/${b}`),
+  related: (id: number) => get<{ items: Item[] }>(`/api/v1/items/${id}/related`).then((r) => r.items),
   tags: () => get<{ tags: TagInfo[] }>("/api/v1/tags").then((r) => r.tags),
   createTag: (name: string, color?: string) => req<TagInfo>("POST", "/api/v1/tags", { name, color }),
   updateTag: (id: number, b: { name?: string; color?: string; hidden?: boolean; parent_id?: number | null }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),

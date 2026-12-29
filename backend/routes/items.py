@@ -65,7 +65,8 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         _check_text(str(form.get("text") or ""))
         return dict(text=str(form.get("text") or ""), url=form.get("url") or None, title=form.get("title") or None, tags=tags,
                     source=str(form.get("source") or "web"), local_only=str(form.get("local_only", "")).lower() in ("1", "true", "yes"),
-                    kind=form.get("kind") or None, files=files)
+                    kind=form.get("kind") or None, files=files,
+                    pages=[str(x) for x in form.getlist("pages")])
     try:
         j = await request.json()
         assert isinstance(j, dict)
@@ -76,7 +77,8 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         tags = [t for t in re.split(r"[,\s]+", tags) if t]
     _check_text(str(j.get("text") or ""))
     return dict(text=str(j.get("text") or ""), url=j.get("url"), title=j.get("title"), tags=tags, source=str(j.get("source") or "web"),
-                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[])
+                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[],
+                pages=[str(x) for x in j.get("pages") or []] if isinstance(j.get("pages"), list) else [])
 
 
 async def _capture(request: Request, sync: bool, state: AppState, uid: int):
@@ -106,13 +108,13 @@ async def create_item(request: Request, sync: bool = False, p: Principal = Depen
 def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(default=[]),
                match: str = Query("any", pattern="^(any|all)$"), no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
                archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
-               date: str | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               date: str | None = None, page: int | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
     tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
     f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
-             trash=trash, kind=kind, source=source)
+             trash=trash, kind=kind, source=source, page=page)
     if start or end:  # explicit range wins over a date phrase
         try:
             f["start"], f["end"] = search.parse_date_bounds(start, end, tz=user_tz(state, p.user_id))
@@ -127,6 +129,131 @@ def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(defa
         ids = search.hybrid_search(state.repo, state.embedder, p.user_id, q, f, limit, offset)
         return {"items": state.repo.items_by_ids(p.user_id, ids)}
     return {"items": state.repo.list_items(p.user_id, f, limit, offset)}
+
+
+# ---------- bulk cleanup (#91) ----------
+class Bulk(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+    action: str = Field(pattern="^(tag|archive|unarchive|trash)$")
+    tags: list[str] = Field(default=[], max_length=20)
+
+
+class UndoRec(BaseModel):
+    id: int
+    archived: bool
+    deleted_at: str | None = Field(None, max_length=40)
+    added_tags: list[str] = Field(default=[], max_length=20)
+
+
+class BulkUndo(BaseModel):
+    undo: list[UndoRec] = Field(min_length=1, max_length=200)
+
+
+@router.post("/items/bulk")
+def bulk_items(body: Bulk, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if body.action == "tag" and not body.tags:
+        raise HTTPException(422, "tags required")
+    try:
+        undo = state.repo.bulk(p.user_id, body.ids, body.action, body.tags)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if undo is None:
+        raise HTTPException(404, "item not found")
+    return {"ok": True, "count": len(undo), "undo": undo}
+
+
+@router.post("/items/bulk/undo")
+def bulk_undo(body: BulkUndo, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        for r in body.undo:
+            if r.deleted_at:
+                datetime.fromisoformat(r.deleted_at)
+        ok = state.repo.bulk_undo(p.user_id, [r.model_dump() for r in body.undo])
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not ok:
+        raise HTTPException(404, "item not found")
+    return {"ok": True, "count": len(body.undo)}
+
+
+# ---------- related items (#92) ----------
+class LinkIn(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=50)
+
+
+@router.post("/items/link")
+def link_items(body: LinkIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.link_items(p.user_id, body.ids):
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
+
+
+@router.get("/items/{iid}/related")
+def related(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    _item_or_404(state, p.user_id, iid)
+    return {"items": state.repo.related(p.user_id, iid)}
+
+
+@router.delete("/items/{iid}/related/{other}")
+def unlink(iid: int, other: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.unlink_items(p.user_id, iid, other):
+        raise HTTPException(404, "link not found")
+    return {"ok": True}
+
+
+# ---------- pages (#26) ----------
+class PageIn(BaseModel):
+    name: str | None = Field(None, max_length=60)
+    color: str | None = Field(None, pattern="^#[0-9a-fA-F]{6}$")
+
+
+@router.get("/pages")
+def list_pages(p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    return {"pages": state.repo.list_pages(p.user_id)}
+
+
+@router.post("/pages", status_code=201)
+def create_page(body: PageIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        return state.repo.create_page(p.user_id, body.name or "", body.color)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(409, "page exists")
+
+
+@router.patch("/pages/{pid}")
+def update_page(pid: int, body: PageIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        r = state.repo.update_page(p.user_id, pid, body.name, body.color)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(409, "page exists")
+    if not r:
+        raise HTTPException(404, "page not found")
+    return r
+
+
+@router.delete("/pages/{pid}")
+def delete_page(pid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.delete_page(p.user_id, pid):
+        raise HTTPException(404, "page not found")
+    return {"ok": True}
+
+
+@router.put("/pages/{pid}/items/{iid}")
+def add_to_page(pid: int, iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.page_item(p.user_id, iid, pid, True):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
+
+
+@router.delete("/pages/{pid}/items/{iid}")
+def remove_from_page(pid: int, iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.page_item(p.user_id, iid, pid, False):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
 
 
 @router.get("/items/{iid}")

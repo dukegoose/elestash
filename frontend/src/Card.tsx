@@ -129,8 +129,8 @@ export function matchType(it: Item, q: string) {
   return t.every((w) => hay.includes(w)) ? "Exact" : "Semantic";
 }
 
-export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hiddenTags }: {
-  hiddenTags?: Set<string>;
+export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hiddenTags, selecting, selected }: {
+  hiddenTags?: Set<string>; selecting?: boolean; selected?: boolean;
   item: Item; q: string; compact: boolean; onTag: (n: string) => void; onOpen: () => void; onChange: (i: Item) => void; onGone: () => void;
 }) {
   const toast = useToast();
@@ -151,9 +151,11 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
   );
 
   return (
-    <article className={`card cursor-pointer ${compact ? "px-3 py-2" : "p-4"} ${item.pinned ? "ring-1 ring-[var(--accent)]/30" : ""}`} onClick={onOpen} tabIndex={0}
+    <article draggable={!selecting && !trashed} onDragStart={(e) => { e.dataTransfer.setData("application/x-elestash-item", String(item.id)); e.dataTransfer.effectAllowed = "copyMove"; }}
+      className={`card cursor-pointer ${selected ? "ring-2 ring-[var(--accent)]" : ""} ${compact ? "px-3 py-2" : "p-4"} ${item.pinned ? "ring-1 ring-[var(--accent)]/30" : ""}`} onClick={onOpen} tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen()}>
       <div className="flex items-start gap-2">
+        {selecting && <input type="checkbox" className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]" checked={!!selected} readOnly aria-label={`Select ${item.title || "item"}`} />}
         <div className="min-w-0 flex-1">
           {item.title && <h3 className={`font-semibold ${compact ? "text-[15px]" : "text-[17px]"} ${item.done ? "line-through opacity-60" : ""}`}>{item.title}</h3>}
           <div className="tnum mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-mute">
@@ -165,7 +167,7 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
           </div>
         </div>
         <div className="-mr-2 -mt-1 flex shrink-0">
-          {trashed ? (
+          {selecting ? null : trashed ? (
             <>
               <A label="Restore" onClick={() => run(api.restore(item.id), () => onGone())}><RotateCcw size={17} /></A>
               <A label="Delete forever" onClick={() => confirm("Delete forever? This cannot be undone.") && run(api.purge(item.id), onGone)}><Trash2 size={17} /></A>
@@ -196,8 +198,9 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
         </>
       )}
       {compact && item.kind === "checklist" && <p className="tnum text-xs text-mute">{item.checklist.filter((c) => c.done).length}/{item.checklist.length} done</p>}
-      {(item.tags.length > 0) && (
+      {(item.tags.length > 0 || item.pages?.length > 0) && (
         <div className="mt-2 flex flex-wrap gap-1.5">
+          {item.pages?.map((g) => <span key={g.id} className="pill">{g.name}</span>)}
           {[...manual, ...auto].filter((t) => !hiddenTags?.has(t.name)).map((t) => <TagChip key={t.name} t={t} onClick={() => onTag(t.name)} />)}
         </div>
       )}

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, Bell, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
-import { api, type Filter, type Item, type TagInfo } from "./api";
+import { Archive, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
 import { ItemCard } from "./Card";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
+import { BulkBar } from "./Bulk";
 import { ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, useLocal, type Theme } from "./util";
 import { AskView, RemindersView, SettingsView } from "./Views";
@@ -52,6 +53,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const ctl = useRef<AbortController | null>(null), count = useRef(0);
   count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
+  const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
 
@@ -67,11 +69,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 
   useEffect(() => { const t = setTimeout(() => setDq(q), 200); return () => clearTimeout(t); }, [q]);
 
-  const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); }, []);
+  const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); api.pages().then(setPages).catch(() => {}); }, []);
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
   const badRange = !!start && !!end && end < start;
   const tag = sel.join(","); // stable dependency key
-  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
+  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash", page: page ?? undefined };
   const isFeed = !["reminders", "ask", "settings"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
@@ -82,7 +84,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
       .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();
-  }, [view, tag, match, kind, source, start, end, badRange, dq]);
+  }, [view, page, tag, match, kind, source, start, end, badRange, dq]);
   const loadMore = () => {
     ctl.current?.abort();
     const c = ctl.current = new AbortController();
@@ -137,13 +139,20 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const treeTags = [...tags].sort((a, b) => (a.name.replace(/\//g, "\0") < b.name.replace(/\//g, "\0") ? -1 : 1));
   const barTags = treeTags.filter((t) => showHidden || !t.hidden || sel.includes(t.name));
   const hasHidden = tags.some((t) => t.hidden);
-  const go = (v: View) => { setView(v); setSel([]); setOpen(null); };
+  const go = (v: View) => { setView(v); setSel([]); setPage(null); setOpen(null); };
+  const exitSelect = () => { setSelecting(false); setPicked([]); };
+  const dropOnPage = (pid: number, e: React.DragEvent) => {
+    e.preventDefault(); setDropOn(null);
+    const id = +e.dataTransfer.getData("application/x-elestash-item");
+    if (id) api.pageItem(pid, id).then(() => { toast({ msg: "Added to page" }); loadTags(); load(); }).catch((x) => toast({ msg: errMsg(x) }));
+  };
+  const newPage = () => { const n = prompt("Page name"); if (n?.trim()) api.createPage(n.trim()).then(loadTags).catch((x) => toast({ msg: errMsg(x) })); };
   const upd = (it: Item) => setItems((p) => p.map((x) => (x.id === it.id ? it : x)));
   const gone = (id: number) => { setItems((p) => p.filter((x) => x.id !== id)); loadTags(); };
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
 
   const shown = sort === "old" ? [...items].reverse() : items;
-  const title = sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
+  const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
@@ -183,6 +192,20 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           </div>
                     {(editTags ? treeTags : barTags).map((t) => editTags ? <TagEditor key={t.id} t={t} onHide={() => toggleHide(t)} onDone={() => { loadTags(); load(); }} />
             : <TagRow key={t.id} t={t} on={sel.includes(t.name)} onPick={(add) => { setView("all"); pick(t.name, add); }} onHide={() => toggleHide(t)} />)}
+          <div className="flex items-center justify-between px-3 pb-1 pt-5 text-xs font-medium uppercase tracking-wide text-mute">
+            Pages<button className="icon-btn !h-6 !w-6" aria-label="New page" title="New page" onClick={newPage}><Plus size={13} /></button>
+          </div>
+          {pages.map((g) => (
+            <div key={g.id} className="group flex items-center">
+              <button aria-current={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}
+                onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-elestash-item")) { e.preventDefault(); setDropOn(g.id); } }}
+                onDragLeave={() => setDropOn(null)} onDrop={(e) => dropOnPage(g.id, e)}
+                className={`flex min-h-9 flex-1 items-center gap-2 rounded-lg px-3 text-[15px] ${page === g.id ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"} ${dropOn === g.id ? "ring-2 ring-[var(--accent)]" : ""}`}>
+                <Folder size={16} /><span className="truncate">{g.name}</span><span className="tnum ml-auto text-xs text-mute">{g.count}</span>
+              </button>
+              {editTags && <button className="icon-btn !h-8 !w-8" aria-label={`Delete page ${g.name}`} onClick={() => confirm(`Delete page “${g.name}”? Items are kept.`) && api.deletePage(g.id).then(() => { page === g.id && setPage(null); loadTags(); }).catch((x) => toast({ msg: errMsg(x) }))}><Trash2 size={14} /></button>}
+            </div>
+          ))}
         </nav>
         <div className="space-y-2 border-t border-line p-3">
           {navBtn("settings", "Settings", Settings)}
@@ -205,6 +228,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                   <>
                     {NAV.map(([v, l]) => <Chip key={v} on={view === v && !sel.length} onClick={() => go(v)}>{l}</Chip>)}
                     {barTags.map((t) => <Chip key={t.id} on={sel.includes(t.name)} dim={!!t.hidden} onClick={() => { setView("all"); pick(t.name, multi); }}>#{t.name}</Chip>)}
+                    {pages.map((g) => <Chip key={`p${g.id}`} on={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}>{g.name}</Chip>)}
                     <Chip on={multi} onClick={() => setMulti(!multi)}>Select several</Chip>
                     {hasHidden && <Chip on={showHidden} onClick={() => setShowHidden(!showHidden)}>Show hidden</Chip>}
                     <span className="mx-1 h-5 w-px shrink-0 bg-line" />
@@ -214,6 +238,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 <Select label="Source" value={source} set={setSource} opts={SOURCES} />
                 <DateRange start={start} end={end} setStart={setStart} setEnd={setEnd} bad={badRange} />
                 <span className="ml-auto flex shrink-0 gap-2">
+                  <button className="btn !min-h-8" aria-pressed={selecting} onClick={() => (selecting ? exitSelect() : setSelecting(true))}><CheckSquare size={14} />Select</button>
                   <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
                   <button className="btn !min-h-8" onClick={() => setDensity(density === "compact" ? "normal" : "compact")} aria-label="Toggle card density">{density === "compact" ? "Compact" : "Normal"}</button>
                 </span>
@@ -245,7 +270,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                   </p>
                 )}
                 {shown.map((it) => (
-                  <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} onOpen={() => setOpen(it.id)} onChange={upd}
+                  <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} selecting={selecting} selected={picked.includes(it.id)}
+                    onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
                     hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
                 ))}
                 {!loading && !items.length && (
@@ -284,7 +310,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           </div>
         </div>
       )}
-      {open !== null && <Drawer id={open} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
+      {selecting && isFeed && <BulkBar ids={picked} pages={pages} onExit={exitSelect} onDone={() => { setPicked((p) => p); load(); }} />}
+      {open !== null && <Drawer id={open} pages={pages} onOpen={setOpen} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-accent/15 backdrop-blur-sm" style={{ animation: "fade .15s" }}>
           <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to stash in Elestash</div>

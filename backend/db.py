@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 5
-# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+SCHEMA_VERSION = 6
+# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -106,6 +106,23 @@ WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM tags WHERE id=NEW.parent
 BEGIN SELECT RAISE(ABORT, 'cross-user tag parent'); END;
 """
 
+SCHEMA_V6 = """
+CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#888888', position INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, name));
+CREATE TABLE IF NOT EXISTS item_pages(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, PRIMARY KEY(item_id, page_id));
+CREATE TABLE IF NOT EXISTS item_links(item_a INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  item_b INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, CHECK(item_a<item_b), PRIMARY KEY(item_a, item_b));
+CREATE INDEX IF NOT EXISTS idx_item_pages_page ON item_pages(page_id);
+CREATE INDEX IF NOT EXISTS idx_item_links_b ON item_links(item_b);
+CREATE TRIGGER IF NOT EXISTS item_pages_same_user BEFORE INSERT ON item_pages
+WHEN (SELECT user_id FROM items WHERE id=NEW.item_id) IS NOT (SELECT user_id FROM pages WHERE id=NEW.page_id)
+BEGIN SELECT RAISE(ABORT, 'cross-user page link'); END;
+CREATE TRIGGER IF NOT EXISTS item_links_same_user BEFORE INSERT ON item_links
+WHEN (SELECT user_id FROM items WHERE id=NEW.item_a) IS NOT (SELECT user_id FROM items WHERE id=NEW.item_b)
+BEGIN SELECT RAISE(ABORT, 'cross-user item link'); END;
+"""
+
 TRASH_DAYS = 30
 _SEG = r"[A-Za-z][\w-]{0,39}"
 HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
@@ -183,6 +200,8 @@ class Repo:
                     c.execute(st)
                 self._add_cols(V5_COLS)
                 for st in _stmts(SCHEMA_V5):
+                    c.execute(st)
+                for st in _stmts(SCHEMA_V6):
                     c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
@@ -610,7 +629,10 @@ class Repo:
             return []
         ids = [r["id"] for r in rows]
         ph = ",".join("?" * len(ids))
-        tags, assets, checks = {}, {}, {}
+        tags, assets, checks, pages = {}, {}, {}, {}
+        for g in self.q(f"SELECT ip.item_id, p.id, p.name FROM item_pages ip JOIN pages p ON p.id=ip.page_id "
+                        f"WHERE ip.item_id IN ({ph}) ORDER BY p.position, p.name", *ids):
+            pages.setdefault(g["item_id"], []).append({"id": g["id"], "name": g["name"]})
         for t in self.q(f"SELECT it.item_id, t.name, t.color, it.auto FROM item_tags it JOIN tags t ON t.id=it.tag_id "
                         f"WHERE it.item_id IN ({ph}) ORDER BY t.name", *ids):
             tags.setdefault(t["item_id"], []).append({"name": t["name"], "color": t["color"], "auto": bool(t["auto"])})
@@ -628,7 +650,7 @@ class Repo:
             r["meta"] = json.loads(r["meta"] or "{}")
             if not full:
                 r["content"] = r["content"][:300]
-            r.update(tags=tags.get(r["id"], []), assets=assets.get(r["id"], []), checklist=checks.get(r["id"], []))
+            r.update(pages=pages.get(r["id"], []), tags=tags.get(r["id"], []), assets=assets.get(r["id"], []), checklist=checks.get(r["id"], []))
             out.append(r)
         return out
 
@@ -659,6 +681,9 @@ class Repo:
             for n in names:
                 p += [n, len(n) + 1, n + "/"]
             w.append("(" + (" AND " if f.get("match") == "all" else " OR ").join([one] * len(names)) + ")")
+        if f.get("page") is not None:
+            w.append("EXISTS(SELECT 1 FROM item_pages ip JOIN pages pg ON pg.id=ip.page_id WHERE ip.item_id=i.id AND pg.id=? AND pg.user_id=i.user_id)")
+            p.append(f["page"])
         if f.get("no_tag"):  # no user-applied tags (automatic #web/#note etc. don't count)
             w.append("NOT EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id AND it.auto=0)")
         if f.get("start"):
@@ -746,6 +771,131 @@ class Repo:
             if r:
                 self.conn.execute("INSERT INTO items_fts(rowid,title,body,content,tags) VALUES(?,?,?,?,?)",
                                   (iid, r["title"], r["body"] + " " + checks, r["content"], tags))
+
+    # ---- pages (folders; an item may be on several) ----
+    def list_pages(self, uid):
+        return self.q("SELECT p.id,p.name,p.color,p.position,COUNT(i.id) count FROM pages p LEFT JOIN item_pages ip ON ip.page_id=p.id "
+                      "LEFT JOIN items i ON i.id=ip.item_id AND i.deleted_at IS NULL AND i.archived=0 WHERE p.user_id=? "
+                      "GROUP BY p.id ORDER BY p.position,p.name", uid)
+
+    def _page_id(self, uid, name, color=None) -> int:
+        r = self.q1("SELECT id FROM pages WHERE user_id=? AND name=? COLLATE NOCASE", uid, name)
+        if r:
+            return r["id"]
+        pos = self.q1("SELECT COALESCE(MAX(position),0)+1 n FROM pages WHERE user_id=?", uid)["n"]
+        return self.x("INSERT INTO pages(user_id,name,color,position) VALUES(?,?,?,?)", uid, name, color or "#888888", pos)
+
+    @staticmethod
+    def _page_name(name) -> str:
+        n = re.sub(r"\s+", " ", (name or "").strip())
+        if not n or len(n) > 60 or "<" in n or ">" in n:
+            raise ValueError("invalid page name")
+        return n
+
+    def create_page(self, uid, name, color=None) -> dict:
+        n = self._page_name(name)
+        if self.q1("SELECT 1 x FROM pages WHERE user_id=? AND name=? COLLATE NOCASE", uid, n):
+            raise KeyError("exists")
+        return self.q1("SELECT id,name,color,position FROM pages WHERE id=?", self._page_id(uid, n, color))
+
+    def update_page(self, uid, pid, name=None, color=None):
+        if not self.q1("SELECT 1 x FROM pages WHERE id=? AND user_id=?", pid, uid):
+            return None
+        if name is not None:
+            n = self._page_name(name)
+            if self.q1("SELECT 1 x FROM pages WHERE user_id=? AND name=? COLLATE NOCASE AND id<>?", uid, n, pid):
+                raise KeyError("exists")
+            self.n("UPDATE pages SET name=? WHERE id=? AND user_id=?", n, pid, uid)
+        if color is not None:
+            self.n("UPDATE pages SET color=? WHERE id=? AND user_id=?", color, pid, uid)
+        return self.q1("SELECT id,name,color,position FROM pages WHERE id=?", pid)
+
+    def delete_page(self, uid, pid) -> bool:  # items stay; only the memberships go (FK cascade)
+        return self.n("DELETE FROM pages WHERE id=? AND user_id=?", pid, uid) > 0
+
+    def add_to_pages(self, uid, iid, names):
+        if not self.owns(uid, iid):
+            return
+        with self.tx():
+            for n in names:
+                self.x("INSERT OR IGNORE INTO item_pages VALUES(?,?)", iid, self._page_id(uid, self._page_name(n)))
+
+    def page_item(self, uid, iid, pid, on: bool) -> bool:
+        if not (self.owns(uid, iid) and self.q1("SELECT 1 x FROM pages WHERE id=? AND user_id=?", pid, uid)):
+            return False
+        if on:
+            self.x("INSERT OR IGNORE INTO item_pages VALUES(?,?)", iid, pid)
+        else:
+            self.n("DELETE FROM item_pages WHERE item_id=? AND page_id=?", iid, pid)
+        return True
+
+    # ---- related-item links (undirected; stored with item_a < item_b) ----
+    def link_items(self, uid, ids) -> bool:
+        ids = sorted(set(ids))
+        if len(ids) < 2 or not self.all_owned(uid, ids):
+            return False
+        with self.tx():
+            for k, a in enumerate(ids):
+                for b in ids[k + 1:]:
+                    self.x("INSERT OR IGNORE INTO item_links VALUES(?,?)", a, b)
+        return True
+
+    def unlink_items(self, uid, a, b) -> bool:
+        if not self.all_owned(uid, [a, b]):
+            return False
+        a, b = sorted((a, b))
+        return self.n("DELETE FROM item_links WHERE item_a=? AND item_b=?", a, b) > 0
+
+    def related(self, uid, iid):
+        ids = [r["o"] for r in self.q("SELECT CASE WHEN item_a=? THEN item_b ELSE item_a END o FROM item_links "
+                                      "WHERE (item_a=? OR item_b=?) AND EXISTS(SELECT 1 FROM items WHERE id=? AND user_id=?)",
+                                      iid, iid, iid, iid, uid)]
+        return [i for i in self.items_by_ids(uid, ids) if not i["deleted_at"]]
+
+    def all_owned(self, uid, ids) -> bool:
+        ids = set(ids)
+        ph = ",".join("?" * len(ids))
+        return bool(ids) and self.q1(f"SELECT COUNT(*) n FROM items WHERE user_id=? AND id IN ({ph})", uid, *ids)["n"] == len(ids)
+
+    # ---- bulk cleanup (#91): all-or-nothing, returns an undo record ----
+    def bulk(self, uid, ids, action, tags=()) -> list[dict] | None:
+        ids = list(dict.fromkeys(ids))
+        names = [norm_tag(t) for t in tags] if action == "tag" else []
+        with self.tx():
+            if not self.all_owned(uid, ids):
+                return None
+            undo = []
+            for i in ids:
+                r = self.q1("SELECT archived, deleted_at FROM items WHERE id=? AND user_id=?", i, uid)
+                rec = {"id": i, "archived": bool(r["archived"]), "deleted_at": r["deleted_at"], "added_tags": []}
+                if action == "tag":
+                    for n in names:
+                        tid = self._tag_id(uid, n)
+                        if self.n("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", i, tid):
+                            rec["added_tags"].append(n)
+                elif action in ("archive", "unarchive"):
+                    self.n("UPDATE items SET archived=?, updated_at=? WHERE id=? AND user_id=?", int(action == "archive"), now_iso(), i, uid)
+                elif action == "trash":
+                    self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), i, uid)
+                undo.append(rec)
+        if action == "tag":
+            for i in ids:
+                self.reindex(i)
+        return undo
+
+    def bulk_undo(self, uid, recs) -> bool:
+        with self.tx():
+            if not self.all_owned(uid, [r["id"] for r in recs]):
+                return False
+            for r in recs:
+                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=? WHERE id=? AND user_id=?",
+                       int(r["archived"]), r["deleted_at"], now_iso(), r["id"], uid)
+                for n in r["added_tags"]:
+                    self.n("DELETE FROM item_tags WHERE item_id=? AND auto=0 AND tag_id IN (SELECT id FROM tags WHERE user_id=? AND name=?)",
+                           r["id"], uid, norm_tag(n))
+        for r in recs:
+            self.reindex(r["id"])
+        return True
 
     def soft_delete(self, uid, iid) -> bool:
         return self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), iid, uid) > 0
