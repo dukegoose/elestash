@@ -33,7 +33,7 @@ def test_email_signature_and_quoted_reply_stripped():
     body = ("Check this out.\n\n> old quoted text\n> more quoted\n\nSecond paragraph.\n\n"
             "On Mon, Dec 28, 2026 at 9:00 AM Bob <bob@x.com> wrote:\n> hi\n\nafter-reply junk\n")
     assert imap_intake.parse_email(mail(body=body), ALLOW).body == "Check this out.\n\nSecond paragraph."
-    sig = "Remember the milk\n\n-- \nStephen\nhttps://sig.example"
+    sig = "Remember the milk\n\n-- \nAlex\nhttps://sig.example"
     assert imap_intake.parse_email(mail(body=sig), ALLOW).body == "Remember the milk"
     assert imap_intake.parse_email(mail(body="Note this\n\nSent from my iPhone"), ALLOW).body == "Note this"
     assert imap_intake.parse_email(mail(body="Fwd note\n-----Original Message-----\nFrom: x\nstuff"), ALLOW).body == "Fwd note"

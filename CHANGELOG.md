@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to Elestash are listed here, newest first. The project version is `0.1.0` (see `pyproject.toml`); no releases have been tagged yet, so entries are grouped by change rather than by version.
+
+## Unreleased
+
+### Added phase 3 organization, views, reminders and branding
+- Nested tags (up to 5 levels), hidden tags, and filtering by several tags with Any or All.
+- Pages that can hold the same item in more than one place, bulk cleanup with undo, and links between related items.
+- Manual reordering, card, text and border colors, and List, Board, Calendar and Flex views.
+- Extra themes (Ink, Navy, Cream, Paper), system font choices, printing to Letter, 4×6 cards or receipt rolls, a Help page and a welcome tour.
+- Checklist sub-items, chat list commands, follow-up edits from chat, tag trigger keywords and local tag and page suggestions.
+- Repeating reminders, reminder confirmation with a default time, delivery fallback across Telegram, Slack, email, Web Push and in-app, reminder commands in chat and email, and an optional morning digest.
+- Email reminder commands stay off until a trusted mail-server identifier (authserv-id) is set.
+- New Elestash logo, icons and color palette.
+- Added `docker-compose.install.yml`, a copy-paste stack for Docker Compose or Portainer that uses the prebuilt image, and documented it in the README.
+- The `latest` image tag is now published only from `main`, not from version tags.
+- README: added the logo and new screenshots of the branded app.
+
+### Added license and public documentation
+- Elestash is now licensed under the Apache License, Version 2.0. Copyright 2026 onefortyseven creations llc.
+- Expanded the README and added screenshots, contributing guidelines, a code of conduct, a security policy, and contribution templates.
+
+### Added trusted proxy settings, optional API docs, and CI test gate
+- `ELESTASH_TRUSTED_PROXIES` and `ELESTASH_CLIENT_IP_HEADER` let Elestash see the real visitor address behind a reverse proxy or Cloudflare Tunnel, so login rate limiting works per visitor.
+- The interactive API docs are now off by default; enable them with `ELESTASH_ENABLE_API_DOCS=true`.
+- The image is built and published only after the test suite passes.
+
+### Hardened security, optimized performance, and added custom date range filter
+- Security hardening across the API and connectors.
+- Faster search and listing.
+- Search can be limited to a custom date range.
+
+### Added chat account pairing and Slack Socket Mode connector
+- Each person links their own Telegram or Slack account with a one-time pairing code (Settings → Stash from Chat).
+- New Slack connector using Socket Mode: DM the app or use the "Stash in Elestash" message shortcut. No public URL needed.
+
+### Added multi-user support with private libraries and admin user management
+- One instance can serve several people, each with a private library.
+- The first account is the administrator and manages users; there is no public sign-up.
+- Existing single-user installs are migrated automatically, with a backup written first.
+
+### Changed the default port to 27246 and allowed a host port override
+- Default port is now 27246; set `ELESTASH_HOST_PORT` to publish on another host port.
+
+### Made Elestash deployable
+- Fixed the Docker health check, added a GitHub Actions workflow that publishes an amd64 image to ghcr.io, and added a Portainer/unRaid stack.
+- Added a filtering proxy that restricts video downloads (yt-dlp) to public addresses.
+- Checklist editing and wording fixes.
+
+### Initial release
+- Self-hosted searchable capture app for notes, links, photos, voice, video, PDFs, email and Telegram messages, with keyword and semantic search.
