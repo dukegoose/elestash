@@ -1,4 +1,5 @@
 import json
+import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -7,6 +8,7 @@ from pydantic import BaseModel
 
 from .. import ai_client
 from ..deps import Principal, get_state, require, require_admin, session_user
+from ..reminders import CHANNELS
 from ..service import (CONNECTOR_DEFAULTS, AppState, connector_config, new_pairing_code, public_connector_config,
                        save_connector_config)
 
@@ -17,11 +19,17 @@ class PrefsIn(BaseModel):
     theme: str | None = None
     timezone: str | None = None
     preferences: dict | None = None
+    default_reminder_time: str | None = None  # HH:MM in the user's timezone
+    delivery_channels: list[str] | None = None  # ordered; first that works wins
+    digest_enabled: bool | None = None
+    digest_hour: int | None = None  # local hour 0-23
+    digest_channel: str | None = None  # chat | email
 
 
 def _view(state, p: Principal):
     """Preferences are per user. Server-wide connector config is only included for the administrator."""
-    out = {"theme": "system", "timezone": "UTC", "preferences": {}, **state.repo.prefs(p.user_id),
+    out = {"theme": "system", "timezone": "UTC", "preferences": {}, "default_reminder_time": "09:00", "delivery_channels": None,
+           "digest_enabled": False, "digest_hour": 8, "digest_channel": "chat", **state.repo.prefs(p.user_id),
            "ai_enabled": bool(connector_config(state, "ai")["enabled"]),  # flags only; provider details stay admin-only
            "chat_enabled": {n: bool(connector_config(state, n)["enabled"]) for n in ("telegram", "slack")}}
     if p.is_admin and p.via == "cookie":
@@ -43,6 +51,15 @@ def put_settings(body: PrefsIn, p: Principal = Depends(require("admin")), state:
             ZoneInfo(body.timezone)
         except (ZoneInfoNotFoundError, ValueError):
             raise HTTPException(422, "unknown timezone")
+    if body.default_reminder_time is not None and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", body.default_reminder_time):
+        raise HTTPException(422, "default_reminder_time must be HH:MM")
+    if body.delivery_channels is not None and (len(set(body.delivery_channels)) != len(body.delivery_channels)
+                                               or any(c not in CHANNELS for c in body.delivery_channels)):
+        raise HTTPException(422, f"delivery_channels must be unique values from {', '.join(CHANNELS)}")
+    if body.digest_hour is not None and not 0 <= body.digest_hour <= 23:
+        raise HTTPException(422, "digest_hour must be 0-23")
+    if body.digest_channel is not None and body.digest_channel not in ("chat", "email"):
+        raise HTTPException(422, "digest_channel must be chat or email")
     if body.preferences is not None and len(json.dumps(body.preferences)) > 16 * 1024:
         raise HTTPException(422, "preferences too large (16 KB max)")
     cur = state.repo.prefs(p.user_id)

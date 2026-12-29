@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { Download, Lock, LockOpen, X } from "lucide-react";
-import { api, type Item, type Reminder } from "./api";
+import { Download, Link2, Lock, LockOpen, X } from "lucide-react";
+import { api, type Item, type PageInfo, type Reminder, type Suggestions } from "./api";
 import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
+import { ColorPicker } from "./Layouts";
 import { ReminderButton, useToast } from "./ui";
 import { errMsg, exact, when } from "./util";
 
 type Tab = "details" | "text";
 
-export function Drawer({ id, onClose, onChange }: { id: number; onClose: () => void; onChange: () => void }) {
+export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; pages: PageInfo[]; onOpen: (id: number) => void; onClose: () => void; onChange: () => void }) {
   const toast = useToast();
   const [item, setItem] = useState<Item | null>(null), [rem, setRem] = useState<Reminder[]>([]);
   const [title, setTitle] = useState(""), [body, setBody] = useState(""), [tags, setTags] = useState("");
+  const [related, setRelated] = useState<Item[]>([]), [lq, setLq] = useState(""), [hits, setHits] = useState<Item[]>([]);
   const [tab, setTab] = useState<Tab>("details"), [busy, setBusy] = useState(false);
 
   const load = (it: Item) => {
@@ -21,6 +23,19 @@ export function Drawer({ id, onClose, onChange }: { id: number; onClose: () => v
     api.item(id).then(load).catch((e) => toast({ msg: errMsg(e) }));
     api.reminders("upcoming").then((r) => setRem(r.filter((x) => x.item_id === id))).catch(() => {});
   }, [id]);
+  const loadRel = () => api.related(id).then(setRelated).catch(() => setRelated([]));
+  useEffect(() => { setLq(""); setHits([]); loadRel(); }, [id]);
+  useEffect(() => {
+    if (!lq.trim()) { setHits([]); return; }
+    const t = setTimeout(() => api.items({}, lq, 6).then((r) => setHits(r.filter((x) => x.id !== id && !related.some((y) => y.id === x.id)))).catch(() => {}), 250);
+    return () => clearTimeout(t);
+  }, [lq, id, related]);
+  const guard = (p: Promise<unknown>, after: () => void) => p.then(after).catch((e) => toast({ msg: errMsg(e) }));
+  const [sug, setSug] = useState<Suggestions | null>(null);
+  const loadSug = () => api.suggestions(id).then(setSug).catch(() => setSug(null));
+  useEffect(() => { loadSug(); }, [id, item?.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  const reload = () => api.item(id).then(setItem).then(onChange).catch(() => {});
+  const label = (i: Item) => i.title || (i.body || i.content).slice(0, 60) || "Untitled";
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -82,6 +97,60 @@ export function Drawer({ id, onClose, onChange }: { id: number; onClose: () => v
                 </label>
                 <LinkCard item={item} />
                 <Media item={item} full />
+                {sug && (sug.tags.length > 0 || sug.pages.length > 0 || sug.reminder) && (
+                  <section aria-label="Suggestions" className="card space-y-2 p-4">
+                    <h3 className="text-sm font-semibold text-mute">Suggestions</h3>
+                    {sug.tags.map((t) => (
+                      <div key={`t${t.name}`} className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1 break-words">Add tag #{t.name} <span className="text-mute">· {t.reason}</span></span>
+                        <button className="btn !min-h-9" onClick={() => run(api.patch(id, { tags: [...item.tags.filter((x) => !x.auto).map((x) => x.name), t.name] }))}>Add</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label={`Ignore tag ${t.name}`} onClick={() => guard(api.ignoreSuggestion(id, "tag", t.name), reload)}><X size={14} /></button>
+                      </div>
+                    ))}
+                    {sug.pages.map((g) => (
+                      <div key={`p${g.id}`} className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1 break-words">Put on page {g.name} <span className="text-mute">· {g.reason}</span></span>
+                        <button className="btn !min-h-9" onClick={() => guard(api.pageItem(g.id, id), reload)}>Add</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label={`Ignore page ${g.name}`} onClick={() => guard(api.ignoreSuggestion(id, "page", g.name), reload)}><X size={14} /></button>
+                      </div>
+                    ))}
+                    {sug.reminder && (
+                      <div className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1">Remind me {when(sug.reminder.due_at)}</span>
+                        <button className="btn !min-h-9" onClick={() => remind(new Date(sug.reminder!.due_at)).then(loadSug)}>Set</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label="Ignore reminder suggestion" onClick={() => guard(api.ignoreSuggestion(id, "reminder"), reload)}><X size={14} /></button>
+                      </div>
+                    )}
+                  </section>
+                )}
+                <section aria-label="Pages" className="card space-y-2 p-4">
+                  <h3 className="text-sm font-semibold text-mute">Pages</h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {item.pages.length === 0 && <span className="text-sm text-mute">Not on a page</span>}
+                    {item.pages.map((g) => <span key={g.id} className="pill">{g.name}<button aria-label={`Remove from ${g.name}`} className="ml-1" onClick={() => guard(api.pageItem(g.id, id, false), reload)}><X size={12} /></button></span>)}
+                  </div>
+                  {pages.some((g) => !item.pages.some((x) => x.id === g.id)) && (
+                    <select className="input" aria-label="Move to page" value="" onChange={(e) => e.target.value && guard(api.pageItem(+e.target.value, id), reload)}>
+                      <option value="">Move to page…</option>
+                      {pages.filter((g) => !item.pages.some((x) => x.id === g.id)).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                    </select>
+                  )}
+                </section>
+                <section aria-label="Related items" className="card space-y-2 p-4">
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold text-mute"><Link2 size={14} />Related</h3>
+                  {related.map((r) => (
+                    <div key={r.id} className="flex items-center gap-2">
+                      <button className="min-h-9 min-w-0 flex-1 truncate text-left text-accent" onClick={() => onOpen(r.id)}>{label(r)}</button>
+                      <button className="icon-btn !h-8 !w-8" aria-label={`Unlink ${label(r)}`} onClick={() => guard(api.unlink(id, r.id), loadRel)}><X size={14} /></button>
+                    </div>
+                  ))}
+                  <input className="input" type="search" placeholder="Search to link an item" aria-label="Search items to link" value={lq} onChange={(e) => setLq(e.target.value)} />
+                  {hits.map((h) => <button key={h.id} className="block min-h-9 w-full truncate rounded-lg px-2 text-left hover:bg-sunk" onClick={() => guard(api.link([id, h.id]), () => { setLq(""); loadRel(); })}>+ {label(h)}</button>)}
+                </section>
+                <section aria-label="Color" className="card space-y-2 p-4">
+                  <h3 className="text-sm font-semibold text-mute">Color</h3>
+                  <ColorPicker item={item} onSet={(c, t) => run(api.patch(item.id, { color: c, color_target: t }))} />
+                </section>
                 <div className="card divide-y divide-line">
                   <Row label="Local only" hint="Never sent to the AI provider">
                     <button className={`btn ${item.local_only ? "text-accent" : ""}`} aria-pressed={item.local_only} disabled={busy}

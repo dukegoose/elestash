@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-SCHEMA_VERSION = 4
-# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+UNSET = object()
+SCHEMA_VERSION = 10
+# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -92,19 +93,105 @@ def prefs_key(uid: int) -> str:
     return f"prefs:{uid}"
 
 
+# New columns (added with _add_cols before the v5 index/triggers that use them are created).
+V5_COLS = {"tags": {"parent_id": "INTEGER REFERENCES tags(id) ON DELETE SET NULL", "hidden": "INTEGER NOT NULL DEFAULT 0",
+                    "trigger_keywords": "TEXT"}}
+SCHEMA_V5 = """
+CREATE INDEX IF NOT EXISTS idx_tags_parent ON tags(user_id, parent_id);
+CREATE TRIGGER IF NOT EXISTS tags_parent_same_user_ins BEFORE INSERT ON tags
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM tags WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user tag parent'); END;
+CREATE TRIGGER IF NOT EXISTS tags_parent_same_user_upd BEFORE UPDATE OF parent_id, user_id ON tags
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM tags WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user tag parent'); END;
+"""
+
+SCHEMA_V6 = """
+CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#888888', position INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, name));
+CREATE TABLE IF NOT EXISTS item_pages(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, PRIMARY KEY(item_id, page_id));
+CREATE TABLE IF NOT EXISTS item_links(item_a INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  item_b INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, CHECK(item_a<item_b), PRIMARY KEY(item_a, item_b));
+CREATE INDEX IF NOT EXISTS idx_item_pages_page ON item_pages(page_id);
+CREATE INDEX IF NOT EXISTS idx_item_links_b ON item_links(item_b);
+CREATE TRIGGER IF NOT EXISTS item_pages_same_user BEFORE INSERT ON item_pages
+WHEN (SELECT user_id FROM items WHERE id=NEW.item_id) IS NOT (SELECT user_id FROM pages WHERE id=NEW.page_id)
+BEGIN SELECT RAISE(ABORT, 'cross-user page link'); END;
+CREATE TRIGGER IF NOT EXISTS item_links_same_user BEFORE INSERT ON item_links
+WHEN (SELECT user_id FROM items WHERE id=NEW.item_a) IS NOT (SELECT user_id FROM items WHERE id=NEW.item_b)
+BEGIN SELECT RAISE(ABORT, 'cross-user item link'); END;
+"""
+
+V7_COLS = {"items": {"position": "REAL", "color": "TEXT", "color_target": "TEXT"}}
+# Manual order: position overrides the chronological key, so items without one keep today's order.
+SORT_KEY = "COALESCE(i.position, -julianday(i.created_at))"
+SCHEMA_V7 = """
+CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
+  (COALESCE(position, -julianday(created_at))), id DESC);
+"""
+V9_COLS = {"reminders": {"recurrence": "TEXT", "channels": "TEXT"}}  # JSON rule / ordered channel list
+V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
+           "tags": {"trigger_keywords": "TEXT"}}
+SCHEMA_V8 = """
+CREATE INDEX IF NOT EXISTS idx_checklist_parent ON checklist_items(parent_id);
+CREATE TRIGGER IF NOT EXISTS checklist_sub_same_item_ins BEFORE INSERT ON checklist_items
+WHEN NEW.parent_id IS NOT NULL AND ((SELECT item_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NEW.item_id
+  OR (SELECT parent_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'sub-item must sit directly under a row of the same list'); END;
+CREATE TRIGGER IF NOT EXISTS checklist_sub_same_item_upd BEFORE UPDATE OF parent_id, item_id ON checklist_items
+WHEN NEW.parent_id IS NOT NULL AND ((SELECT item_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NEW.item_id
+  OR (SELECT parent_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'sub-item must sit directly under a row of the same list'); END;
+"""
+SCHEMA_V10 = """
+CREATE TABLE IF NOT EXISTS push_subscriptions(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+"""
+COLOR_NAMES = {"red": "#c0392b", "orange": "#d9730d", "yellow": "#c9a227", "green": "#2f8f5b", "teal": "#1f8a8a",
+               "blue": "#2f6fd0", "purple": "#7b4fc4", "pink": "#c8467f", "gray": "#6b7280", "grey": "#6b7280"}
+COLOR_TARGETS = ("card", "text", "border")
+_HEX = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
+
+
+def norm_color(v: str) -> str:
+    """Named or #rgb/#rrggbb colour -> canonical #rrggbb. Anything else is rejected (it ends up in a style attribute)."""
+    v = v.strip().lower()
+    if v in COLOR_NAMES:
+        return COLOR_NAMES[v]
+    if not _HEX.fullmatch(v):
+        raise ValueError("color must be a name (red, blue, ...) or a hex value like #2f6fd0")
+    return "#" + "".join(c * 2 for c in v[1:]) if len(v) == 4 else v
+
+
 TRASH_DAYS = 30
-HASHTAG_RE = re.compile(r"(?<![\w&/#])#([A-Za-z][\w-]{0,39})")
+_SEG = r"[A-Za-z][\w-]{0,39}"
+HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
 ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "done", "archived", "local_only",
-             "processing_status", "meta", "parent_id"}
+             "processing_status", "meta", "parent_id", "color", "color_target"}
 
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def norm_keywords(words) -> list[str]:
+    out = [re.sub(r"\s+", " ", str(w).strip().lower()) for w in words or []]
+    if any(len(w) > 40 for w in out) or len(out) > 30:
+        raise ValueError("at most 30 keywords of up to 40 characters")
+    return list(dict.fromkeys(w for w in out if w))
+
+
+def _tk(r):
+    if r is not None:
+        r["trigger_keywords"] = json.loads(r.get("trigger_keywords") or "[]")
+    return r
+
+
 def norm_tag(name: str) -> str:
     n = name.strip().lstrip("#").lower()
-    if not re.fullmatch(r"[a-z][\w-]{0,39}", n):
+    if not re.fullmatch(r"[a-z][\w-]{0,39}(/[a-z][\w-]{0,39}){0,4}", n):  # `a/b/c` = nested, max 5 levels
         raise ValueError("invalid tag name")
     return n
 
@@ -123,7 +210,7 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
     return tags
 
 
-_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at"
+_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target"
 _FULL = "i." + _COLS.replace(", ", ", i.").replace("body,", "body, i.content,", 1)  # no embedding: _hydrate drops it
 _LIST = _FULL.replace("i.content", "substr(i.content, 1, 300) AS content")
 
@@ -166,6 +253,20 @@ class Repo:
                     self._upgrade_v1()
                 for st in _stmts(SCHEMA):
                     c.execute(st)
+                self._add_cols(V5_COLS)
+                for st in _stmts(SCHEMA_V5):
+                    c.execute(st)
+                for st in _stmts(SCHEMA_V6):
+                    c.execute(st)
+                self._add_cols(V7_COLS)
+                for st in _stmts(SCHEMA_V7):
+                    c.execute(st)
+                self._add_cols(V8_COLS)
+                for st in _stmts(SCHEMA_V8):
+                    c.execute(st)
+                self._add_cols(V9_COLS)
+                for st in _stmts(SCHEMA_V10):
+                    c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("foreign key check failed after migration")
@@ -176,6 +277,13 @@ class Repo:
                 raise
             finally:
                 c.execute("PRAGMA foreign_keys=ON")
+
+    def _add_cols(self, spec: dict):
+        for table, cols in spec.items():
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in cols.items():
+                if col not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _backup(self, label):
         dest = f"{self.path}.{label}-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.bak"
@@ -309,6 +417,8 @@ class Repo:
                                                       "WHERE i.user_id=?", uid)]
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
+            self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
+            self.x("DELETE FROM kv WHERE key=?", f"digest:{uid}")
             self.x("DELETE FROM users WHERE id=?", uid)
         self._emb_drop(uid)
         return files
@@ -434,7 +544,8 @@ class Repo:
         r = self.q1("SELECT id FROM tags WHERE user_id=? AND name=?", uid, name)
         if r:
             return r["id"]
-        return self.x("INSERT INTO tags(user_id,name,color) VALUES(?,?,?)", uid, name, color or "#888888")
+        parent = self._tag_id(uid, name.rsplit("/", 1)[0]) if "/" in name else None  # `a/b` creates `a`
+        return self.x("INSERT INTO tags(user_id,name,color,parent_id) VALUES(?,?,?,?)", uid, name, color or "#888888", parent)
 
     def set_item_tags(self, uid, item_id, names, auto: bool):
         """Replace the auto (or manual) tag set of an item."""
@@ -453,16 +564,27 @@ class Repo:
             self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", item_id, self._tag_id(uid, norm_tag(n)))
         self.reindex(item_id)
 
+    def keyword_tags(self, uid, text: str) -> list[str]:
+        """Existing tags whose leaf name (3+ chars) or trigger keywords occur as whole words in `text`."""
+        low, out = (text or "").lower(), []
+        for t in self.q("SELECT name, trigger_keywords FROM tags WHERE user_id=?", uid):
+            words = [t["name"].rsplit("/", 1)[-1], *json.loads(t["trigger_keywords"] or "[]")]
+            if any(len(w) >= 3 and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low) for w in words):
+                out.append(t["name"])
+        return out
+
     def manual_tags(self, uid, item_id) -> list[str]:
         return [r["name"] for r in self.q("SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id JOIN items i ON i.id=it.item_id "
                                           "WHERE it.item_id=? AND it.auto=0 AND i.user_id=? ORDER BY t.name", item_id, uid)]
 
     def list_tags(self, uid):
-        return self.q("SELECT t.id,t.name,t.color,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
+        """Flat list; `parent_id` + path-style `name` ("a/b") let the client build the tree."""
+        rows = self.q("SELECT t.id,t.name,t.color,t.parent_id,t.hidden,t.trigger_keywords,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
                       "LEFT JOIN items i ON i.id=it.item_id AND i.deleted_at IS NULL WHERE t.user_id=? GROUP BY t.id ORDER BY t.name", uid)
+        return [_tk(r) for r in rows]
 
     def _tag(self, uid, tid):
-        return self.q1("SELECT id,name,color FROM tags WHERE id=? AND user_id=?", tid, uid)
+        return _tk(self.q1("SELECT id,name,color,parent_id,hidden,trigger_keywords FROM tags WHERE id=? AND user_id=?", tid, uid))
 
     def create_tag(self, uid, name, color) -> dict:
         n = norm_tag(name)
@@ -470,23 +592,54 @@ class Repo:
             raise KeyError("exists")
         return self._tag(uid, self._tag_id(uid, n, color))
 
-    def update_tag(self, uid, tid, name=None, color=None):
+    def update_tag(self, uid, tid, name=None, color=None, parent=UNSET, hidden=None, keywords=None):
         with self.tx():
-            return self._update_tag(uid, tid, name, color)
+            return self._update_tag(uid, tid, name, color, parent, hidden, keywords)
 
-    def _update_tag(self, uid, tid, name, color):
+    def _rename_tag(self, uid, t, new):
+        """Rename/move a tag and its descendants (names are paths). Rejects cycles and collisions."""
+        old = t["name"]
+        if new == old:
+            return
+        if new.startswith(old + "/"):
+            raise ValueError("a tag cannot be nested under itself")
+        moved = self.q("SELECT id,name FROM tags WHERE user_id=? AND (id=? OR substr(name,1,?)=?)", uid, t["id"], len(old) + 1, old + "/")
+        mids = {r["id"] for r in moved}
+        plan = [(r["id"], new + r["name"][len(old):]) for r in moved]
+        for _, n in plan:
+            hit = self.q1("SELECT id FROM tags WHERE user_id=? AND name=?", uid, n)
+            if hit and hit["id"] not in mids:
+                raise KeyError("exists")
+        parent = self._tag_id(uid, new.rsplit("/", 1)[0]) if "/" in new else None
+        if parent in mids:
+            raise ValueError("a tag cannot be nested under itself")
+        for i, n in plan:
+            self.x("UPDATE tags SET name=? WHERE id=? AND user_id=?", n, i, uid)
+        self.x("UPDATE tags SET parent_id=? WHERE id=? AND user_id=?", parent, t["id"], uid)
+        for i in mids:
+            for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", i):
+                self.reindex(r["item_id"])
+
+    def _update_tag(self, uid, tid, name, color, parent, hidden, keywords=None):
         t = self._tag(uid, tid)
         if not t:
             return None
+        if parent is not UNSET:
+            pt = None
+            if parent is not None:
+                pt = self._tag(uid, parent)
+                if not pt:
+                    return None  # someone else's (or missing) tag: same as not found
+            leaf = (name and norm_tag(name) or t["name"]).rsplit("/", 1)[-1]
+            name = f"{pt['name']}/{leaf}" if pt else leaf
         if name is not None:
-            n = norm_tag(name)
-            if n != t["name"] and self.q1("SELECT 1 FROM tags WHERE user_id=? AND name=?", uid, n):
-                raise KeyError("exists")
-            self.x("UPDATE tags SET name=? WHERE id=? AND user_id=?", n, tid, uid)
+            self._rename_tag(uid, t, norm_tag(name))
         if color is not None:
             self.x("UPDATE tags SET color=? WHERE id=? AND user_id=?", color, tid, uid)
-        for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", tid):
-            self.reindex(r["item_id"])
+        if hidden is not None:
+            self.x("UPDATE tags SET hidden=? WHERE id=? AND user_id=?", int(hidden), tid, uid)
+        if keywords is not None:
+            self.x("UPDATE tags SET trigger_keywords=? WHERE id=? AND user_id=?", json.dumps(norm_keywords(keywords)), tid, uid)
         return self._tag(uid, tid)
 
     def delete_tag(self, uid, tid) -> bool:
@@ -531,6 +684,11 @@ class Repo:
         for k in ("pinned", "done", "archived", "local_only"):
             if k in fields:
                 fields[k] = int(bool(fields[k]))
+        if "color" in fields:  # empty/None clears both colour fields
+            fields["color"] = norm_color(fields["color"]) if fields["color"] else None
+            fields["color_target"] = (fields.get("color_target") or "card") if fields["color"] else None
+        if fields.get("color_target") not in (None, *COLOR_TARGETS):
+            raise ValueError("color_target must be card, text or border")
         cols = "".join(f"{k}=?, " for k in fields)
         if not self.n(f"UPDATE items SET {cols}updated_at=? WHERE id=? AND user_id=?", *fields.values(), now_iso(), iid, uid):
             return False
@@ -554,15 +712,19 @@ class Repo:
             return []
         ids = [r["id"] for r in rows]
         ph = ",".join("?" * len(ids))
-        tags, assets, checks = {}, {}, {}
+        tags, assets, checks, pages = {}, {}, {}, {}
+        for g in self.q(f"SELECT ip.item_id, p.id, p.name FROM item_pages ip JOIN pages p ON p.id=ip.page_id "
+                        f"WHERE ip.item_id IN ({ph}) ORDER BY p.position, p.name", *ids):
+            pages.setdefault(g["item_id"], []).append({"id": g["id"], "name": g["name"]})
         for t in self.q(f"SELECT it.item_id, t.name, t.color, it.auto FROM item_tags it JOIN tags t ON t.id=it.tag_id "
                         f"WHERE it.item_id IN ({ph}) ORDER BY t.name", *ids):
             tags.setdefault(t["item_id"], []).append({"name": t["name"], "color": t["color"], "auto": bool(t["auto"])})
         for a in self.q(f"SELECT id,item_id,original_name,mime,size,kind FROM assets WHERE item_id IN ({ph})", *ids):
             assets.setdefault(a["item_id"], []).append({"id": a["id"], "filename": a["original_name"], "mime": a["mime"],
                                                         "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}"})
-        for c in self.q(f"SELECT id,item_id,text,done,position FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
-            checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"]})
+        for c in self.q(f"SELECT id,item_id,text,done,position,parent_id FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
+            checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"],
+                                                        "parent_id": c["parent_id"]})
         out = []
         for r in rows:
             r = dict(r)
@@ -572,7 +734,7 @@ class Repo:
             r["meta"] = json.loads(r["meta"] or "{}")
             if not full:
                 r["content"] = r["content"][:300]
-            r.update(tags=tags.get(r["id"], []), assets=assets.get(r["id"], []), checklist=checks.get(r["id"], []))
+            r.update(pages=pages.get(r["id"], []), tags=tags.get(r["id"], []), assets=assets.get(r["id"], []), checklist=checks.get(r["id"], []))
             out.append(r)
         return out
 
@@ -596,9 +758,16 @@ class Repo:
                 p.append(f[k])
         if f.get("exclude_local_only"):
             w.append("i.local_only=0")
-        if f.get("tag"):
-            w.append("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.name=? AND t.user_id=i.user_id)")
-            p.append(f["tag"])
+        names = list(dict.fromkeys([*([f["tag"]] if f.get("tag") else []), *(f.get("tags") or [])]))
+        if names:  # a tag also matches its descendants ("a" matches "a/b"); match=all needs every tag, any needs one
+            one = ("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.user_id=i.user_id "
+                   "AND (t.name=? OR substr(t.name,1,?)=?))")
+            for n in names:
+                p += [n, len(n) + 1, n + "/"]
+            w.append("(" + (" AND " if f.get("match") == "all" else " OR ").join([one] * len(names)) + ")")
+        if f.get("page") is not None:
+            w.append("EXISTS(SELECT 1 FROM item_pages ip JOIN pages pg ON pg.id=ip.page_id WHERE ip.item_id=i.id AND pg.id=? AND pg.user_id=i.user_id)")
+            p.append(f["page"])
         if f.get("no_tag"):  # no user-applied tags (automatic #web/#note etc. don't count)
             w.append("NOT EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id AND it.auto=0)")
         if f.get("start"):
@@ -611,9 +780,28 @@ class Repo:
 
     def list_items(self, uid, f: dict, limit=50, offset=0):
         w, p = self._filter(uid, f)
-        order = "i.deleted_at DESC" if f.get("trash") else "i.pinned DESC, i.created_at DESC, i.id DESC"
+        order = "i.deleted_at DESC" if f.get("trash") else f"i.pinned DESC, {SORT_KEY}, i.id DESC"
         rows = self.q(f"SELECT {_LIST} FROM items i WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?", *p, limit, offset)
         return self._hydrate(rows, full=False)
+
+    def reorder(self, uid, ids: list[int]) -> bool:
+        """Permute the sort keys the given items already hold, so everything else keeps its place. False if any
+        id is not the caller's live item; ValueError if the ids mix pinned and unpinned."""
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate ids")
+        rows = self.q(f"SELECT i.id, i.pinned, {SORT_KEY} AS k FROM items i WHERE i.user_id=? AND i.deleted_at IS NULL "
+                      f"AND i.id IN ({','.join('?' * len(ids))})", uid, *ids)
+        if len(rows) != len(ids):
+            return False
+        if len({r["pinned"] for r in rows}) > 1:
+            raise ValueError("cannot reorder pinned and unpinned items together")
+        keys = sorted(r["k"] for r in rows)
+        for j in range(1, len(keys)):
+            keys[j] = max(keys[j], keys[j - 1] + 1e-6)
+        with self.tx():
+            for iid, k in zip(ids, keys):
+                self.x("UPDATE items SET position=? WHERE id=? AND user_id=?", k, iid, uid)
+        return True
 
     def items_by_ids(self, uid, ids, full=False):
         if not ids:
@@ -687,6 +875,131 @@ class Repo:
                 self.conn.execute("INSERT INTO items_fts(rowid,title,body,content,tags) VALUES(?,?,?,?,?)",
                                   (iid, r["title"], r["body"] + " " + checks, r["content"], tags))
 
+    # ---- pages (folders; an item may be on several) ----
+    def list_pages(self, uid):
+        return self.q("SELECT p.id,p.name,p.color,p.position,COUNT(i.id) count FROM pages p LEFT JOIN item_pages ip ON ip.page_id=p.id "
+                      "LEFT JOIN items i ON i.id=ip.item_id AND i.deleted_at IS NULL AND i.archived=0 WHERE p.user_id=? "
+                      "GROUP BY p.id ORDER BY p.position,p.name", uid)
+
+    def _page_id(self, uid, name, color=None) -> int:
+        r = self.q1("SELECT id FROM pages WHERE user_id=? AND name=? COLLATE NOCASE", uid, name)
+        if r:
+            return r["id"]
+        pos = self.q1("SELECT COALESCE(MAX(position),0)+1 n FROM pages WHERE user_id=?", uid)["n"]
+        return self.x("INSERT INTO pages(user_id,name,color,position) VALUES(?,?,?,?)", uid, name, color or "#888888", pos)
+
+    @staticmethod
+    def _page_name(name) -> str:
+        n = re.sub(r"\s+", " ", (name or "").strip())
+        if not n or len(n) > 60 or "<" in n or ">" in n:
+            raise ValueError("invalid page name")
+        return n
+
+    def create_page(self, uid, name, color=None) -> dict:
+        n = self._page_name(name)
+        if self.q1("SELECT 1 x FROM pages WHERE user_id=? AND name=? COLLATE NOCASE", uid, n):
+            raise KeyError("exists")
+        return self.q1("SELECT id,name,color,position FROM pages WHERE id=?", self._page_id(uid, n, color))
+
+    def update_page(self, uid, pid, name=None, color=None):
+        if not self.q1("SELECT 1 x FROM pages WHERE id=? AND user_id=?", pid, uid):
+            return None
+        if name is not None:
+            n = self._page_name(name)
+            if self.q1("SELECT 1 x FROM pages WHERE user_id=? AND name=? COLLATE NOCASE AND id<>?", uid, n, pid):
+                raise KeyError("exists")
+            self.n("UPDATE pages SET name=? WHERE id=? AND user_id=?", n, pid, uid)
+        if color is not None:
+            self.n("UPDATE pages SET color=? WHERE id=? AND user_id=?", color, pid, uid)
+        return self.q1("SELECT id,name,color,position FROM pages WHERE id=?", pid)
+
+    def delete_page(self, uid, pid) -> bool:  # items stay; only the memberships go (FK cascade)
+        return self.n("DELETE FROM pages WHERE id=? AND user_id=?", pid, uid) > 0
+
+    def add_to_pages(self, uid, iid, names):
+        if not self.owns(uid, iid):
+            return
+        with self.tx():
+            for n in names:
+                self.x("INSERT OR IGNORE INTO item_pages VALUES(?,?)", iid, self._page_id(uid, self._page_name(n)))
+
+    def page_item(self, uid, iid, pid, on: bool) -> bool:
+        if not (self.owns(uid, iid) and self.q1("SELECT 1 x FROM pages WHERE id=? AND user_id=?", pid, uid)):
+            return False
+        if on:
+            self.x("INSERT OR IGNORE INTO item_pages VALUES(?,?)", iid, pid)
+        else:
+            self.n("DELETE FROM item_pages WHERE item_id=? AND page_id=?", iid, pid)
+        return True
+
+    # ---- related-item links (undirected; stored with item_a < item_b) ----
+    def link_items(self, uid, ids) -> bool:
+        ids = sorted(set(ids))
+        if len(ids) < 2 or not self.all_owned(uid, ids):
+            return False
+        with self.tx():
+            for k, a in enumerate(ids):
+                for b in ids[k + 1:]:
+                    self.x("INSERT OR IGNORE INTO item_links VALUES(?,?)", a, b)
+        return True
+
+    def unlink_items(self, uid, a, b) -> bool:
+        if not self.all_owned(uid, [a, b]):
+            return False
+        a, b = sorted((a, b))
+        return self.n("DELETE FROM item_links WHERE item_a=? AND item_b=?", a, b) > 0
+
+    def related(self, uid, iid):
+        ids = [r["o"] for r in self.q("SELECT CASE WHEN item_a=? THEN item_b ELSE item_a END o FROM item_links "
+                                      "WHERE (item_a=? OR item_b=?) AND EXISTS(SELECT 1 FROM items WHERE id=? AND user_id=?)",
+                                      iid, iid, iid, iid, uid)]
+        return [i for i in self.items_by_ids(uid, ids) if not i["deleted_at"]]
+
+    def all_owned(self, uid, ids) -> bool:
+        ids = set(ids)
+        ph = ",".join("?" * len(ids))
+        return bool(ids) and self.q1(f"SELECT COUNT(*) n FROM items WHERE user_id=? AND id IN ({ph})", uid, *ids)["n"] == len(ids)
+
+    # ---- bulk cleanup (#91): all-or-nothing, returns an undo record ----
+    def bulk(self, uid, ids, action, tags=()) -> list[dict] | None:
+        ids = list(dict.fromkeys(ids))
+        names = [norm_tag(t) for t in tags] if action == "tag" else []
+        with self.tx():
+            if not self.all_owned(uid, ids):
+                return None
+            undo = []
+            for i in ids:
+                r = self.q1("SELECT archived, deleted_at FROM items WHERE id=? AND user_id=?", i, uid)
+                rec = {"id": i, "archived": bool(r["archived"]), "deleted_at": r["deleted_at"], "added_tags": []}
+                if action == "tag":
+                    for n in names:
+                        tid = self._tag_id(uid, n)
+                        if self.n("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", i, tid):
+                            rec["added_tags"].append(n)
+                elif action in ("archive", "unarchive"):
+                    self.n("UPDATE items SET archived=?, updated_at=? WHERE id=? AND user_id=?", int(action == "archive"), now_iso(), i, uid)
+                elif action == "trash":
+                    self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), i, uid)
+                undo.append(rec)
+        if action == "tag":
+            for i in ids:
+                self.reindex(i)
+        return undo
+
+    def bulk_undo(self, uid, recs) -> bool:
+        with self.tx():
+            if not self.all_owned(uid, [r["id"] for r in recs]):
+                return False
+            for r in recs:
+                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=? WHERE id=? AND user_id=?",
+                       int(r["archived"]), r["deleted_at"], now_iso(), r["id"], uid)
+                for n in r["added_tags"]:
+                    self.n("DELETE FROM item_tags WHERE item_id=? AND auto=0 AND tag_id IN (SELECT id FROM tags WHERE user_id=? AND name=?)",
+                           r["id"], uid, norm_tag(n))
+        for r in recs:
+            self.reindex(r["id"])
+        return True
+
     def soft_delete(self, uid, iid) -> bool:
         return self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), iid, uid) > 0
 
@@ -716,14 +1029,17 @@ class Repo:
 
     # ---- checklist (every method checks the item belongs to uid) ----
     def checklist(self, uid, iid):
-        return self.q("SELECT c.id,c.text,c.done,c.position FROM checklist_items c JOIN items i ON i.id=c.item_id "
+        return self.q("SELECT c.id,c.text,c.done,c.position,c.parent_id FROM checklist_items c JOIN items i ON i.id=c.item_id "
                       "WHERE c.item_id=? AND i.user_id=? ORDER BY c.position,c.id", iid, uid)
 
-    def add_check(self, uid, iid, text) -> int | None:
+    def add_check(self, uid, iid, text, parent_id=None) -> int | None:
+        """None: not your item. ValueError: parent is not a top-level row of this list (one level of sub-items)."""
         if not self.owns(uid, iid):
             return None
+        if parent_id is not None and not self.q1("SELECT 1 x FROM checklist_items WHERE id=? AND item_id=? AND parent_id IS NULL", parent_id, iid):
+            raise ValueError("parent must be a top-level row of this list")
         pos = self.q1("SELECT COALESCE(MAX(position),-1)+1 p FROM checklist_items WHERE item_id=?", iid)["p"]
-        cid = self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, text, pos)
+        cid = self.x("INSERT INTO checklist_items(item_id,text,position,parent_id) VALUES(?,?,?,?)", iid, text, pos, parent_id)
         self.touch(iid)
         return cid
 
@@ -758,10 +1074,16 @@ class Repo:
         self.reindex(iid)
 
     # ---- reminders ----
-    def create_reminder(self, uid, title, due_at, item_id=None) -> int:
+    def create_reminder(self, uid, title, due_at, item_id=None, recurrence=None, channels=None) -> int:
         if item_id is not None and not self.owns(uid, item_id):
             raise ValueError("item not found")
-        return self.x("INSERT INTO reminders(user_id,item_id,title,due_at,created_at) VALUES(?,?,?,?,?)", uid, item_id, title, due_at, now_iso())
+        return self.x("INSERT INTO reminders(user_id,item_id,title,due_at,created_at,recurrence,channels) VALUES(?,?,?,?,?,?,?)",
+                      uid, item_id, title, due_at, now_iso(), recurrence, channels)
+
+    def claim_reminder(self, uid, rid, old_due, **fields) -> bool:
+        """Atomically take a due reminder (compare-and-set on due_at+status) so it is delivered at most once."""
+        return self.n(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=? AND user_id=? AND due_at=? AND status='pending'",
+                      *fields.values(), rid, uid, old_due) > 0
 
     def get_reminder(self, uid, rid):
         return self.q1("SELECT * FROM reminders WHERE id=? AND user_id=?", rid, uid)
@@ -772,7 +1094,7 @@ class Repo:
         return self.q("SELECT * FROM reminders WHERE user_id=? AND status!='pending' ORDER BY due_at DESC", uid)
 
     def update_reminder(self, uid, rid, **fields) -> bool:
-        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at")}
+        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at", "recurrence", "channels")}
         if not fields:
             return self.get_reminder(uid, rid) is not None
         return self.n(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=? AND user_id=?", *fields.values(), rid, uid) > 0
@@ -784,6 +1106,21 @@ class Repo:
         """Every enabled user's due reminders (scheduler only); each row carries its owner in user_id."""
         return self.q("SELECT r.* FROM reminders r JOIN users u ON u.id=r.user_id WHERE u.disabled=0 AND r.status='pending' "
                       "AND r.due_at<=? ORDER BY r.due_at", now)
+
+    # ---- push subscriptions (#46); every method is scoped by uid ----
+    def add_push_sub(self, uid, endpoint, p256dh, auth, ua="") -> int:
+        return self.x("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,user_agent,created_at) VALUES(?,?,?,?,?,?)",
+                      uid, endpoint, p256dh, auth, ua[:200], now_iso())
+
+    def list_push_subs(self, uid):
+        return self.q("SELECT * FROM push_subscriptions WHERE user_id=? ORDER BY id", uid)
+
+    def delete_push_sub(self, uid, sid) -> bool:
+        return self.n("DELETE FROM push_subscriptions WHERE id=? AND user_id=?", sid, uid) > 0
+
+    def push_owner(self, endpoint):
+        r = self.q1("SELECT user_id FROM push_subscriptions WHERE endpoint=?", endpoint)
+        return r["user_id"] if r else None
 
     # ---- AI audit ----
     def audit_ai(self, uid, provider, action, item_ids, ok):

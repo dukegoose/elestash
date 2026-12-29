@@ -7,6 +7,15 @@ import { applyTheme, getTheme, presets, type Theme } from "./util";
 type ToastT = { msg: string; action?: { label: string; run: () => void } };
 const ToastCtx = createContext<(t: ToastT) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
+/** Light and dark variants are both rendered; CSS (.dark) shows one. `mark` is the elephant alone, otherwise the full lockup. */
+export function Logo({ mark, className = "" }: { mark?: boolean; className?: string }) {
+  const n = mark ? "mark" : "logo";
+  return <>
+    <img src={`/${n}-light.svg`} alt="Elestash" className={`logo-light w-auto ${className}`} />
+    <img src={`/${n}-dark.svg`} alt="" aria-hidden="true" className={`logo-dark w-auto ${className}`} />
+  </>;
+}
+
 export function ToastHost({ children }: { children: ReactNode }) {
   const [t, setT] = useState<ToastT | null>(null);
   const timer = useRef<number>(0);

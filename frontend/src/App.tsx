@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, Bell, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
-import { api, type Filter, type Item, type TagInfo } from "./api";
+import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
+import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
 import { ItemCard } from "./Card";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
-import { ThemeSwitch, useToast } from "./ui";
-import { applyTheme, errMsg, useLocal, type Theme } from "./util";
+import { BulkBar } from "./Bulk";
+import { Logo, ThemeSwitch, useToast } from "./ui";
+import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
+import { HelpView, PrintButton, Tour } from "./Extras";
 import { AskView, RemindersView, SettingsView } from "./Views";
 
-type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings";
+type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
 const NAV: [View, string, typeof Inbox][] = [
   ["all", "All Items", Inbox], ["pinned", "Pinned", Pin], ["reminders", "Reminders", Bell],
   ["archived", "Archived", Archive], ["trash", "Trash", Trash2], ["notag", "No Tag", TagIcon],
@@ -45,14 +48,19 @@ export function App() {
 
 function Shell({ onLogout }: { onLogout: () => void }) {
   const toast = useToast(), desktop = useDesktop();
-  const [view, setView] = useState<View>("all"), [tag, setTag] = useState(""), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
+  const [view, setView] = useState<View>("all"), [sel, setSel] = useState<string[]>([]), [match, setMatch] = useState<"any" | "all">("any"), [multi, setMulti] = useState(false), [showHidden, setShowHidden] = useState(false), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
   const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
   const [density, setDensityL] = useLocal("density", "normal");
+  const [layout, setLayout] = useLocal<Layout>("view", "list"); // localStorage: remembered per device, not synced
   const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true), [more, setMore] = useState(false);
   const ctl = useRef<AbortController | null>(null), count = useRef(0);
   count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
+  const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
+  const [tour, setTour] = useState(() => localStorage.getItem("tourSeen") !== "1");
+  const closeTour = () => { localStorage.setItem("tourSeen", "1"); setTour(false); };
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
 
   const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
@@ -60,18 +68,20 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   // Apply server-side theme/density once; local choice already painted by the inline script.
   useEffect(() => {
     api.settings().then((s) => {
-      if (s.theme) applyTheme(s.theme as Theme);
+      setUserTz(s.timezone);
+      if (s.theme) applyTheme(s.theme as Theme, true);
       if (s.preferences?.density) setDensityL(s.preferences.density);
     }).catch(() => {});
   }, []);
 
   useEffect(() => { const t = setTimeout(() => setDq(q), 200); return () => clearTimeout(t); }, [q]);
 
-  const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); }, []);
+  const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); api.pages().then(setPages).catch(() => {}); }, []);
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
   const badRange = !!start && !!end && end < start;
-  const filter: Filter = { kind, source, tag, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
-  const isFeed = !["reminders", "ask", "settings"].includes(view);
+  const tag = sel.join(","); // stable dependency key
+  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash", page: page ?? undefined };
+  const isFeed = !["reminders", "ask", "settings", "help"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
     ctl.current?.abort();
@@ -81,7 +91,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
       .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();
-  }, [view, tag, kind, source, start, end, badRange, dq]);
+  }, [view, page, tag, match, kind, source, start, end, badRange, dq]);
   const loadMore = () => {
     ctl.current?.abort();
     const c = ctl.current = new AbortController();
@@ -130,19 +140,52 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     return () => { window.removeEventListener("dragenter", enter); window.removeEventListener("dragleave", leave); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
   }, []);
 
-  const go = (v: View) => { setView(v); setTag(""); setOpen(null); };
+  const pick = (n: string, add = multi) => setSel((p) => (add ? (p.includes(n) ? p.filter((x) => x !== n) : [...p, n]) : [n]));
+  const toggleHide = (t: TagInfo) => api.updateTag(t.id, { hidden: !t.hidden }).then(loadTags).catch((e) => toast({ msg: errMsg(e) }));
+  const hiddenSet = new Set(tags.filter((t) => t.hidden).map((t) => t.name));
+  const treeTags = [...tags].sort((a, b) => (a.name.replace(/\//g, "\0") < b.name.replace(/\//g, "\0") ? -1 : 1));
+  const barTags = treeTags.filter((t) => showHidden || !t.hidden || sel.includes(t.name));
+  const hasHidden = tags.some((t) => t.hidden);
+  const go = (v: View) => { setView(v); setSel([]); setPage(null); setOpen(null); };
+  const exitSelect = () => { setSelecting(false); setPicked([]); };
+  const dropOnPage = (pid: number, e: React.DragEvent) => {
+    e.preventDefault(); setDropOn(null);
+    const id = +e.dataTransfer.getData("application/x-elestash-item");
+    if (id) api.pageItem(pid, id).then(() => { toast({ msg: "Added to page" }); loadTags(); load(); }).catch((x) => toast({ msg: errMsg(x) }));
+  };
+  const newPage = () => { const n = prompt("Page name"); if (n?.trim()) api.createPage(n.trim()).then(loadTags).catch((x) => toast({ msg: errMsg(x) })); };
+  const pull = usePullRefresh(mainRef, () => { load(); toast({ msg: "Refreshed" }); });
+  const canOrder = sort === "new" && !dq && view !== "trash" && !selecting && (layout === "list" || layout === "flex");
+  // Move `id` to where `targetId` is, inside its pinned/unpinned group. Only the range in between is re-keyed.
+  const reorder = (id: number, targetId: number) => {
+    const it = items.find((x) => x.id === id), grp = items.filter((x) => x.pinned === it?.pinned);
+    const a = grp.findIndex((x) => x.id === id), b = grp.findIndex((x) => x.id === targetId);
+    if (!it || a < 0 || b < 0 || a === b) return;
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    if (hi - lo + 1 > 200) { toast({ msg: "Too far to move at once; use a smaller step." }); return; }
+    const range = grp.slice(lo, hi + 1);
+    range.splice(a - lo, 1); range.splice(b - lo, 0, it);
+    const ng = [...grp.slice(0, lo), ...range, ...grp.slice(hi + 1)], other = items.filter((x) => x.pinned !== it.pinned);
+    setItems(it.pinned ? [...ng, ...other] : [...other, ...ng]);
+    api.reorder(range.map((x) => x.id)).catch((e) => { toast({ msg: errMsg(e) }); load(); });
+  };
+  const step = (it: Item, dir: -1 | 1) => { const g = items.filter((x) => x.pinned === it.pinned), n = g[g.findIndex((x) => x.id === it.id) + dir]; if (n) reorder(it.id, n.id); };
+  const boardMove = (it: Item, from: string, to: string) => {
+    const body = sel.length ? { tags: [...it.tags.filter((t) => !t.auto && t.name !== from).map((t) => t.name), to] } : { done: to === "Done" };
+    api.patch(it.id, body).then(upd).catch((e) => toast({ msg: errMsg(e) }));
+  };
   const upd = (it: Item) => setItems((p) => p.map((x) => (x.id === it.id ? it : x)));
   const gone = (id: number) => { setItems((p) => p.filter((x) => x.id !== id)); loadTags(); };
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
 
   const shown = sort === "old" ? [...items].reverse() : items;
-  const title = tag ? `#${tag}` : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
+  const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings", help: "Help" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
-    <button key={v} aria-current={view === v && !tag} onClick={() => go(v)}
-      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !tag ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
-      <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-white">{remCount}</span>}
+    <button key={v} aria-current={view === v && !sel.length} onClick={() => go(v)}
+      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !sel.length ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
+      <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-on-accent">{remCount}</span>}
     </button>
   );
 
@@ -157,29 +200,41 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div className="flex h-full">
+      {tour && <Tour onClose={closeTour} />}
       {/* Sidebar (desktop) */}
       <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
-        <div className="flex items-center gap-2 px-5 pb-3 pt-5">
-          <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg" /><span className="text-xl font-semibold tracking-tight">Elestash</span>
+        <div className="px-5 pb-3 pt-5">
+          <Logo className="h-8" />
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
           {NAV.map(([v, l, I]) => navBtn(v, l, I))}
           {navBtn("ask", "Ask Your Library", Sparkles)}
+          {navBtn("help", "Help", CircleHelp)}
           <div className="flex items-center justify-between px-3 pb-1 pt-5 text-xs font-medium uppercase tracking-wide text-mute">
             Hashtags
             <span>
               <button className="icon-btn !h-6 !w-6" aria-label="Edit tags" aria-pressed={editTags} onClick={() => setEditTags(!editTags)}><Pencil size={13} /></button>
+              <button className="icon-btn !h-6 !w-6" aria-label="Select several tags" title="Select several tags" aria-pressed={multi} onClick={() => setMulti(!multi)}><ListChecks size={13} /></button>
+              {hasHidden && <button className="icon-btn !h-6 !w-6" aria-label="Show hidden tags" title="Show hidden tags" aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)}><Eye size={13} /></button>}
               <NewTag onDone={loadTags} />
             </span>
           </div>
-          {tags.map((t) => editTags ? <TagEditor key={t.id} t={t} onDone={() => { loadTags(); load(); }} />
-            : (
-              <button key={t.id} onClick={() => { setView("all"); setTag(t.name); }}
-                className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-3 text-[15px] ${tag === t.name ? "bg-sunk font-medium" : "hover:bg-sunk"}`}>
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: t.color }} /><span className="truncate">{t.name}</span>
-                <span className="tnum ml-auto text-xs text-mute">{t.count}</span>
+                    {(editTags ? treeTags : barTags).map((t) => editTags ? <TagEditor key={t.id} t={t} onHide={() => toggleHide(t)} onDone={() => { loadTags(); load(); }} />
+            : <TagRow key={t.id} t={t} on={sel.includes(t.name)} onPick={(add) => { setView("all"); pick(t.name, add); }} onHide={() => toggleHide(t)} />)}
+          <div className="flex items-center justify-between px-3 pb-1 pt-5 text-xs font-medium uppercase tracking-wide text-mute">
+            Pages<button className="icon-btn !h-6 !w-6" aria-label="New page" title="New page" onClick={newPage}><Plus size={13} /></button>
+          </div>
+          {pages.map((g) => (
+            <div key={g.id} className="group flex items-center">
+              <button aria-current={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}
+                onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-elestash-item")) { e.preventDefault(); setDropOn(g.id); } }}
+                onDragLeave={() => setDropOn(null)} onDrop={(e) => dropOnPage(g.id, e)}
+                className={`flex min-h-9 flex-1 items-center gap-2 rounded-lg px-3 text-[15px] ${page === g.id ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"} ${dropOn === g.id ? "ring-2 ring-[var(--accent)]" : ""}`}>
+                <Folder size={16} /><span className="truncate">{g.name}</span><span className="tnum ml-auto text-xs text-mute">{g.count}</span>
               </button>
-            ))}
+              {editTags && <button className="icon-btn !h-8 !w-8" aria-label={`Delete page ${g.name}`} onClick={() => confirm(`Delete page “${g.name}”? Items are kept.`) && api.deletePage(g.id).then(() => { page === g.id && setPage(null); loadTags(); }).catch((x) => toast({ msg: errMsg(x) }))}><Trash2 size={14} /></button>}
+            </div>
+          ))}
         </nav>
         <div className="space-y-2 border-t border-line p-3">
           {navBtn("settings", "Settings", Settings)}
@@ -191,6 +246,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         {/* Header */}
         <header className="frost safe-t sticky top-0 z-20 border-b border-line">
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2.5 lg:px-6">
+            <Logo mark className="h-8 shrink-0 lg:hidden" />
             {isFeed ? searchBar : <h1 className="flex-1 truncate px-1 text-xl font-semibold lg:text-2xl">{title}</h1>}
             <button className="icon-btn !h-11 !w-11 lg:hidden" aria-label="Ask Your Library" onClick={() => go("ask")}><Sparkles size={20} /></button>
             <div className="hidden lg:block"><ThemeSwitch compact /></div>
@@ -200,8 +256,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <div className="hide-scroll flex items-center gap-2 overflow-x-auto text-sm">
                 {!desktop && (
                   <>
-                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !tag} onClick={() => go(v)}>{l}</Chip>)}
-                    {tags.map((t) => <Chip key={t.id} on={tag === t.name} onClick={() => { setView("all"); setTag(t.name); }}>#{t.name}</Chip>)}
+                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !sel.length} onClick={() => go(v)}>{l}</Chip>)}
+                    {barTags.map((t) => <Chip key={t.id} on={sel.includes(t.name)} dim={!!t.hidden} onClick={() => { setView("all"); pick(t.name, multi); }}>#{t.name}</Chip>)}
+                    {pages.map((g) => <Chip key={`p${g.id}`} on={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}>{g.name}</Chip>)}
+                    <Chip on={multi} onClick={() => setMulti(!multi)}>Select several</Chip>
+                    {hasHidden && <Chip on={showHidden} onClick={() => setShowHidden(!showHidden)}>Show hidden</Chip>}
                     <span className="mx-1 h-5 w-px shrink-0 bg-line" />
                   </>
                 )}
@@ -209,6 +268,9 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 <Select label="Source" value={source} set={setSource} opts={SOURCES} />
                 <DateRange start={start} end={end} setStart={setStart} setEnd={setEnd} bad={badRange} />
                 <span className="ml-auto flex shrink-0 gap-2">
+                  <PrintButton filter={filter} q={dq} reverse={sort === "old"} />
+                  <LayoutSwitch value={layout} onChange={setLayout} />
+                  <button className="btn !min-h-8" aria-pressed={selecting} onClick={() => (selecting ? exitSelect() : setSelecting(true))}><CheckSquare size={14} />Select</button>
                   <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
                   <button className="btn !min-h-8" onClick={() => setDensity(density === "compact" ? "normal" : "compact")} aria-label="Toggle card density">{density === "compact" ? "Compact" : "Normal"}</button>
                 </span>
@@ -218,23 +280,44 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           )}
         </header>
 
-        <main className="flex-1 overflow-y-auto" id="main">
-          <div className="mx-auto max-w-3xl space-y-3 px-3 pb-32 pt-4 lg:px-6 lg:pb-12">
+        <main ref={mainRef} className="flex-1 overflow-y-auto" id="main">
+          {pull > 0 && <div className="text-center text-xs text-mute" style={{ height: pull }} aria-hidden>{pull >= 45 ? "Release to refresh" : "Pull to refresh"}</div>}
+          <div className={`mx-auto ${isFeed && layout !== "list" ? "max-w-6xl" : "max-w-3xl"} space-y-3 px-3 pb-32 pt-4 lg:px-6 lg:pb-12`}>
             {isFeed && desktop && <Composer ref={composer} onCaptured={captured} />}
             {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
             {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
             {view === "ask" && <AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} />}
-            {view === "settings" && <SettingsView density={density} setDensity={setDensity} />}
+            {view === "settings" && <SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} />}
+            {view === "help" && <HelpView onTour={() => setTour(true)} />}
             {isFeed && (
               <>
-                {tag && <p className="px-1 text-sm text-mute">Filtering by #{tag} <button className="ml-1 text-accent" onClick={() => setTag("")}>Clear</button></p>}
-                {shown.map((it) => (
-                  <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} onOpen={() => setOpen(it.id)} onChange={upd}
-                    onGone={() => gone(it.id)} onTag={(n) => { setView("all"); setTag(n); }} />
-                ))}
+                {sel.length > 0 && (
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm text-mute">
+                    Filtering by {sel.map((x) => `#${x}`).join(", ")}
+                    {sel.length > 1 && (
+                      <span role="group" aria-label="Match mode" className="inline-flex overflow-hidden rounded-full bg-sunk">
+                        {(["any", "all"] as const).map((m) => <button key={m} aria-pressed={match === m} onClick={() => setMatch(m)} className={`min-h-8 px-3 ${match === m ? "bg-accent text-on-accent" : ""}`}>{m === "any" ? "Any" : "All"}</button>)}
+                      </span>
+                    )}
+                    {sel.length === 1 && tags.find((t) => t.name === sel[0]) && (() => { const t = tags.find((x) => x.name === sel[0])!; return <button className="min-h-8 text-accent" onClick={() => toggleHide(t)}>{t.hidden ? "Unhide tag" : "Hide tag"}</button>; })()}
+                    <button className="min-h-8 text-accent" onClick={() => setSel([])}>Clear</button>
+                  </p>
+                )}
+                {(() => {
+                  const card = (it: Item, ordered = false) => (
+                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} selecting={selecting} selected={picked.includes(it.id)}
+                      onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
+                      onMove={ordered && canOrder ? (d) => step(it, d) : undefined} onDropItem={ordered && canOrder ? (d) => reorder(d, it.id) : undefined}
+                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
+                  );
+                  if (layout === "board") return <BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} />;
+                  if (layout === "calendar") return <CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} />;
+                  if (layout === "flex") return <FlexView items={shown} render={(it) => card(it, true)} />;
+                  return shown.map((it) => card(it, true));
+                })()}
                 {!loading && !items.length && (
                   <div className="py-16 text-center text-mute">
-                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Stash something above." : "Nothing here."}
+                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !sel.length ? "Your library is empty. Stash something above." : "Nothing here."}
                   </div>
                 )}
                 {more && <button className="btn mx-auto my-3 block text-sm text-accent" onClick={loadMore}>Load more</button>}
@@ -249,7 +332,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             <Tab on={view === "all" && !tag} icon={Inbox} label="Feed" onClick={() => { go("all"); scrollTo(0, 0); }} />
             <Tab on={false} icon={Search} label="Search" onClick={() => { go("all"); setTimeout(() => search.current?.focus(), 0); }} />
             <button className="flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs text-accent" aria-label="Capture" onClick={() => setSheet(true)}>
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white"><Plus size={22} /></span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-on-accent"><Plus size={22} /></span>
             </button>
             <Tab on={view === "reminders"} icon={Bell} label="Reminders" badge={remCount} onClick={() => go("reminders")} />
             <Tab on={view === "settings"} icon={Settings} label="Settings" onClick={() => go("settings")} />
@@ -268,7 +351,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           </div>
         </div>
       )}
-      {open !== null && <Drawer id={open} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
+      {selecting && isFeed && <BulkBar ids={picked} pages={pages} onExit={exitSelect} onDone={() => { setPicked((p) => p); load(); }} />}
+      {open !== null && <Drawer id={open} pages={pages} onOpen={setOpen} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-accent/15 backdrop-blur-sm" style={{ animation: "fade .15s" }}>
           <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to stash in Elestash</div>
@@ -278,12 +362,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-const Chip = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
-  <button onClick={onClick} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-white" : "bg-sunk"}`}>{children}</button>
+const Chip = ({ on, onClick, children, dim }: { on: boolean; onClick: () => void; children: React.ReactNode; dim?: boolean }) => (
+  <button onClick={onClick} aria-pressed={on} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-on-accent" : "bg-sunk"} ${dim ? "opacity-60" : ""}`}>{children}</button>
 );
 const Select = ({ label, value, set, opts }: { label: string; value: string; set: (v: string) => void; opts: string[] }) => (
   <select aria-label={`Filter by ${label.toLowerCase()}`} value={value} onChange={(e) => set(e.target.value)}
-    className={`min-h-9 shrink-0 rounded-full px-3 ${value ? "bg-accent text-white" : "bg-sunk"}`}>
+    className={`min-h-9 shrink-0 rounded-full px-3 ${value ? "bg-accent text-on-accent" : "bg-sunk"}`}>
     <option value="">{label}: any</option>{opts.map((o) => <option key={o} value={o}>{o}</option>)}
   </select>
 );
@@ -295,7 +379,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
   const clear = () => { setStart(""); setEnd(""); };
   return (
     <>
-      <span className={`inline-flex min-h-9 shrink-0 items-center rounded-full ${on ? "bg-accent text-white" : "bg-sunk"}`}>
+      <span className={`inline-flex min-h-9 shrink-0 items-center rounded-full ${on ? "bg-accent text-on-accent" : "bg-sunk"}`}>
         <button className="min-h-9 pl-3 pr-3" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
         {on && <button className="min-h-9 pr-3" aria-label="Clear date range" onClick={clear}><X size={14} /></button>}
       </span>
@@ -305,7 +389,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
             <input type="date" className={dateInput} value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} /></label>
           <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs text-mute">To
             <input type="date" className={dateInput} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} /></label>
-          {bad && <p className="w-full text-xs text-[#FF3B30]">End date is before the start date.</p>}
+          {bad && <p className="w-full text-xs text-[var(--danger)]">End date is before the start date.</p>}
           <button className="btn !min-h-9" onClick={clear}>Clear</button>
           <button className="btn !min-h-9 ml-auto" onClick={() => setOpen(false)}>Done</button>
         </div>
@@ -316,7 +400,7 @@ function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: 
 const Tab = ({ on, icon: I, label, onClick, badge }: { on: boolean; icon: typeof Inbox; label: string; onClick: () => void; badge?: number }) => (
   <button onClick={onClick} aria-current={on} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${on ? "text-accent" : "text-mute"}`}>
     <I size={22} />{label}
-    {!!badge && <span className="tnum absolute right-[22%] top-1.5 rounded-full bg-[#FF3B30] px-1.5 text-[10px] text-white">{badge}</span>}
+    {!!badge && <span className="tnum absolute right-[22%] top-1.5 rounded-full bg-[#B3261E] px-1.5 text-[10px] text-white">{badge}</span>}
   </button>
 );
 
@@ -331,17 +415,38 @@ function NewTag({ onDone }: { onDone: () => void }) {
   );
 }
 
-function TagEditor({ t, onDone }: { t: TagInfo; onDone: () => void }) {
+/** One tree row. Double-click / double-tap, or the H key while focused, hides (or unhides) the tag; the eye button does the same. */
+function TagRow({ t, on, onPick, onHide }: { t: TagInfo; on: boolean; onPick: (add?: boolean) => void; onHide: () => void }) {
+  const depth = t.name.split("/").length - 1, leaf = t.name.split("/").pop();
+  return (
+    <div className={`group flex items-center rounded-lg ${on ? "bg-sunk font-medium" : "hover:bg-sunk"} ${t.hidden ? "opacity-60" : ""}`} style={{ paddingLeft: depth * 14 }}>
+      <button aria-pressed={on} title={`${t.name} (double-click or press H to ${t.hidden ? "unhide" : "hide"})`} onClick={(e) => onPick(e.shiftKey || e.metaKey || e.ctrlKey || undefined)} onDoubleClick={onHide}
+        onKeyDown={(e) => e.key.toLowerCase() === "h" && !e.metaKey && !e.ctrlKey && !e.altKey && (e.preventDefault(), onHide())}
+        className="flex min-h-9 min-w-0 flex-1 touch-manipulation items-center gap-2 px-3 text-left text-[15px]">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: t.color }} /><span className="truncate">{leaf}</span>
+        {!!t.hidden && <EyeOff size={12} className="shrink-0 text-mute" />}
+        <span className="tnum ml-auto text-xs text-mute">{t.count}</span>
+      </button>
+    </div>
+  );
+}
+
+function TagEditor({ t, onDone, onHide }: { t: TagInfo; onDone: () => void; onHide: () => void }) {
   const toast = useToast();
-  const [name, setName] = useState(t.name);
+  const [name, setName] = useState(t.name), [kw, setKw] = useState(t.trigger_keywords.join(", "));
   const go = (p: Promise<unknown>) => p.then(onDone).catch((e) => toast({ msg: errMsg(e) }));
   return (
-    <div className="flex items-center gap-1.5 px-2 py-1">
+    <div className="px-2 py-1">
+    <div className="flex items-center gap-1.5">
       <input type="color" aria-label={`Color for ${t.name}`} defaultValue={t.color} className="h-6 w-6 shrink-0 cursor-pointer rounded-full border-0 bg-transparent p-0"
         onBlur={(e) => e.target.value !== t.color && go(api.updateTag(t.id, { color: e.target.value }))} />
       <input className="min-w-0 flex-1 rounded-md bg-sunk px-2 py-1 text-sm outline-none" aria-label={`Rename ${t.name}`} value={name} onChange={(e) => setName(e.target.value)}
         onBlur={() => name && name !== t.name && go(api.updateTag(t.id, { name: name.toLowerCase() }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      <button className="icon-btn !h-7 !w-7" aria-label={t.hidden ? `Unhide tag ${t.name}` : `Hide tag ${t.name}`} onClick={onHide}>{t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
       <button className="icon-btn !h-7 !w-7" aria-label={`Delete tag ${t.name}`} onClick={() => confirm(`Delete #${t.name}? Items are kept.`) && go(api.deleteTag(t.id))}><Trash2 size={14} /></button>
+    </div>
+    <input className="mt-1 w-full rounded-md bg-sunk px-2 py-1 text-xs outline-none" aria-label={`Trigger keywords for ${t.name}`} placeholder="Keywords that file items here, e.g. rake, compost" value={kw} maxLength={400}
+      onChange={(e) => setKw(e.target.value)} onBlur={() => kw !== t.trigger_keywords.join(", ") && go(api.updateTag(t.id, { trigger_keywords: kw.split(",").map((x) => x.trim()).filter(Boolean) }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
     </div>
   );
 }

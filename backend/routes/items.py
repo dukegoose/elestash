@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from .. import security, search
 from ..db import extract_hashtags
 from ..deps import Principal, get_state, require
-from ..service import AppState, capture_item, parse_checklist, sync_auto_tags
+from ..service import AppState, capture_item, ignore_suggestion, parse_checklist, suggestions, sync_auto_tags
 
 router = APIRouter(prefix="/api/v1", tags=["items"])
 INLINE = ("image/", "audio/", "video/", "application/pdf", "text/plain")
@@ -65,7 +65,8 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         _check_text(str(form.get("text") or ""))
         return dict(text=str(form.get("text") or ""), url=form.get("url") or None, title=form.get("title") or None, tags=tags,
                     source=str(form.get("source") or "web"), local_only=str(form.get("local_only", "")).lower() in ("1", "true", "yes"),
-                    kind=form.get("kind") or None, files=files)
+                    kind=form.get("kind") or None, files=files,
+                    pages=[str(x) for x in form.getlist("pages")])
     try:
         j = await request.json()
         assert isinstance(j, dict)
@@ -76,7 +77,8 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         tags = [t for t in re.split(r"[,\s]+", tags) if t]
     _check_text(str(j.get("text") or ""))
     return dict(text=str(j.get("text") or ""), url=j.get("url"), title=j.get("title"), tags=tags, source=str(j.get("source") or "web"),
-                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[])
+                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[],
+                pages=[str(x) for x in j.get("pages") or []] if isinstance(j.get("pages"), list) else [])
 
 
 async def _capture(request: Request, sync: bool, state: AppState, uid: int):
@@ -103,14 +105,16 @@ async def create_item(request: Request, sync: bool = False, p: Principal = Depen
 
 # ---------- list / search ----------
 @router.get("/items")
-def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
+def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(default=[]),
+               match: str = Query("any", pattern="^(any|all)$"), no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
                archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
-               date: str | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               date: str | None = None, page: int | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
-    f = dict(tag=tag.lower().lstrip("#") if tag else None, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
-             trash=trash, kind=kind, source=source)
+    tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
+    f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
+             trash=trash, kind=kind, source=source, page=page)
     if start or end:  # explicit range wins over a date phrase
         try:
             f["start"], f["end"] = search.parse_date_bounds(start, end, tz=user_tz(state, p.user_id))
@@ -127,6 +131,146 @@ def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned
     return {"items": state.repo.list_items(p.user_id, f, limit, offset)}
 
 
+# ---------- bulk cleanup (#91) ----------
+class Bulk(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+    action: str = Field(pattern="^(tag|archive|unarchive|trash)$")
+    tags: list[str] = Field(default=[], max_length=20)
+
+
+class UndoRec(BaseModel):
+    id: int
+    archived: bool
+    deleted_at: str | None = Field(None, max_length=40)
+    added_tags: list[str] = Field(default=[], max_length=20)
+
+
+class BulkUndo(BaseModel):
+    undo: list[UndoRec] = Field(min_length=1, max_length=200)
+
+
+@router.post("/items/bulk")
+def bulk_items(body: Bulk, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if body.action == "tag" and not body.tags:
+        raise HTTPException(422, "tags required")
+    try:
+        undo = state.repo.bulk(p.user_id, body.ids, body.action, body.tags)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if undo is None:
+        raise HTTPException(404, "item not found")
+    return {"ok": True, "count": len(undo), "undo": undo}
+
+
+@router.post("/items/bulk/undo")
+def bulk_undo(body: BulkUndo, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        for r in body.undo:
+            if r.deleted_at:
+                datetime.fromisoformat(r.deleted_at)
+        ok = state.repo.bulk_undo(p.user_id, [r.model_dump() for r in body.undo])
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not ok:
+        raise HTTPException(404, "item not found")
+    return {"ok": True, "count": len(body.undo)}
+
+
+# ---------- related items (#92) ----------
+class LinkIn(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=50)
+
+
+class ReorderIn(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=200)
+
+
+@router.post("/items/reorder")
+def reorder_items(body: ReorderIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        ok = state.repo.reorder(p.user_id, body.ids)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not ok:
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
+
+
+@router.post("/items/link")
+def link_items(body: LinkIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.link_items(p.user_id, body.ids):
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
+
+
+@router.get("/items/{iid}/related")
+def related(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    _item_or_404(state, p.user_id, iid)
+    return {"items": state.repo.related(p.user_id, iid)}
+
+
+@router.delete("/items/{iid}/related/{other}")
+def unlink(iid: int, other: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.unlink_items(p.user_id, iid, other):
+        raise HTTPException(404, "link not found")
+    return {"ok": True}
+
+
+# ---------- pages (#26) ----------
+class PageIn(BaseModel):
+    name: str | None = Field(None, max_length=60)
+    color: str | None = Field(None, pattern="^#[0-9a-fA-F]{6}$")
+
+
+@router.get("/pages")
+def list_pages(p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    return {"pages": state.repo.list_pages(p.user_id)}
+
+
+@router.post("/pages", status_code=201)
+def create_page(body: PageIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        return state.repo.create_page(p.user_id, body.name or "", body.color)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(409, "page exists")
+
+
+@router.patch("/pages/{pid}")
+def update_page(pid: int, body: PageIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        r = state.repo.update_page(p.user_id, pid, body.name, body.color)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(409, "page exists")
+    if not r:
+        raise HTTPException(404, "page not found")
+    return r
+
+
+@router.delete("/pages/{pid}")
+def delete_page(pid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.delete_page(p.user_id, pid):
+        raise HTTPException(404, "page not found")
+    return {"ok": True}
+
+
+@router.put("/pages/{pid}/items/{iid}")
+def add_to_page(pid: int, iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.page_item(p.user_id, iid, pid, True):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
+
+
+@router.delete("/pages/{pid}/items/{iid}")
+def remove_from_page(pid: int, iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.page_item(p.user_id, iid, pid, False):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
+
+
 @router.get("/items/{iid}")
 def get_item(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     return _item_or_404(state, p.user_id, iid)
@@ -140,6 +284,8 @@ class ItemPatch(BaseModel):
     archived: bool | None = None
     local_only: bool | None = None
     tags: list[str] | None = None
+    color: str | None = Field(None, max_length=20)  # "" or null clears
+    color_target: str | None = Field(None, pattern="^(card|text|border)$")
 
 
 @router.patch("/items/{iid}")
@@ -149,9 +295,14 @@ def patch_item(iid: int, body: ItemPatch, sync: bool = False, p: Principal = Dep
     fields = body.model_dump(exclude_unset=True, exclude={"tags"})
     if "body" in fields and it["kind"] == "checklist":
         raise HTTPException(422, "edit checklist rows via /checklist, or convert to a note first")
-    if any(v is None for v in fields.values()):
+    if any(v is None for k, v in fields.items() if k != "color"):
         raise HTTPException(422, "null not allowed")
-    state.repo.update_item(p.user_id, iid, **fields)
+    if "color" in fields and fields["color"] is None:
+        fields["color"] = ""
+    try:
+        state.repo.update_item(p.user_id, iid, **fields)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     if body.tags is not None or "body" in fields or "title" in fields:
         text = f"{fields.get('title', it['title'])} {fields.get('body', it['body'])}"
         manual = (body.tags if body.tags is not None else state.repo.manual_tags(p.user_id, iid))
@@ -190,6 +341,7 @@ def permanent_delete(iid: int, p: Principal = Depends(require("admin")), state: 
 class CheckIn(BaseModel):
     text: str | None = Field(None, min_length=1, max_length=1000)
     done: bool | None = None
+    parent_id: int | None = None  # POST only: nest under a top-level row (one level)
 
 
 def _checklist_item(state, uid, iid):
@@ -204,7 +356,10 @@ def add_check(iid: int, body: CheckIn, sync: bool = False, p: Principal = Depend
     _checklist_item(state, p.user_id, iid)
     if not body.text:
         raise HTTPException(422, "text required")
-    state.repo.add_check(p.user_id, iid, body.text)
+    try:
+        state.repo.add_check(p.user_id, iid, body.text, body.parent_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     _reembed(state, iid, sync)
     return state.repo.get_item(p.user_id, iid)
 
@@ -258,12 +413,35 @@ def convert(iid: int, body: Convert, sync: bool = False, p: Principal = Depends(
     else:
         if it["kind"] != "checklist":
             raise HTTPException(422, "only checklists can become notes")
-        body_txt = "\n".join(f"- {'[x] ' if c['done'] else ''}{c['text']}" for c in it["checklist"])
+        rows = it["checklist"]
+        order = [(c, "") for t in rows if not t["parent_id"] for c in [t, *(s for s in rows if s["parent_id"] == t["id"])]]
+        body_txt = "\n".join(f"{'  ' if c['parent_id'] else ''}- {'[x] ' if c['done'] else ''}{c['text']}" for c, _ in order)
         state.repo.replace_checklist(p.user_id, iid, [])
         state.repo.update_item(p.user_id, iid, kind="note", body=body_txt)
     sync_auto_tags(state.repo, p.user_id, iid)
     _reembed(state, iid, sync)
     return state.repo.get_item(p.user_id, iid)
+
+
+# ---------- suggestions (#21) ----------
+class IgnoreIn(BaseModel):
+    kind: str = Field(pattern="^(tag|page|reminder)$")
+    name: str = Field("", max_length=200)
+
+
+@router.get("/items/{iid}/suggestions")
+def get_suggestions(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    r = suggestions(state, p.user_id, iid)
+    if r is None:
+        raise HTTPException(404, "item not found")
+    return r
+
+
+@router.post("/items/{iid}/suggestions/ignore")
+def ignore(iid: int, body: IgnoreIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not ignore_suggestion(state.repo, p.user_id, iid, body.kind, body.name):
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
 
 
 # ---------- media ----------

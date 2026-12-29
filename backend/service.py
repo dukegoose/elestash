@@ -2,23 +2,25 @@
 import json
 import re
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
 from . import security
 from .config import Settings
-from .db import Repo, auto_tags_for, extract_hashtags
+from .db import Repo, auto_tags_for, extract_hashtags, norm_color
 from .media import Transcriber
 from .search import Embedder
 
+CHAT_SOURCES = ("telegram", "slack", "email")
 SOURCES = {"web", "shortcut", "email", "telegram", "slack", "api"}
 URL_RE = re.compile(r"^https?://\S+$", re.I)
 DASH_RE = re.compile(r"^\s*[-*]\s+(?:\[([ xX])\]\s*)?(.*\S)\s*$")
 SECRET_FIELDS = {"imap": {"password"}, "telegram": {"bot_token"}, "slack": {"bot_token", "app_token"}, "ai": {"api_key"}}
 CONNECTOR_DEFAULTS = {
     "imap": {"enabled": False, "host": "", "port": 993, "username": "", "password": "", "folder": "INBOX",
-             "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": ""},
+             "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": "", "authserv_id": ""},
     "telegram": {"enabled": False, "bot_token": "", "confirm": True},
     "slack": {"enabled": False, "bot_token": "", "app_token": "", "confirm": True},
     "ai": {"enabled": False, "provider": "openai-compatible", "base_url": "", "api_key": "", "model": ""},
@@ -95,20 +97,37 @@ def parse_checklist(text: str, force: bool = False) -> list[tuple[str, bool]] | 
     return [(l.strip(), False) for l in lines] if force else None
 
 
+PAGE_RE = re.compile(r'(?<!\S)page:(?:"([^"\n]{1,60})"|([\w-]{1,60}))', re.I)
+
+
+def extract_pages(text: str) -> tuple[str, list[str]]:
+    """`page:Name` / `page:"Two words"` tokens in a stash (chat, email, web) -> page names; tokens are removed from the text."""
+    names = [a or b for a, b in PAGE_RE.findall(text or "")]
+    return (re.sub(r"[ \t]{2,}", " ", PAGE_RE.sub("", text)).strip() if names else text), list(dict.fromkeys(names))
+
+
 def sync_auto_tags(repo: Repo, uid: int, iid: int):
-    it = repo.q1("SELECT kind, source, url FROM items WHERE id=? AND user_id=?", iid, uid)
+    it = repo.q1("SELECT kind, source, url, title, body FROM items WHERE id=? AND user_id=?", iid, uid)
     if it:
-        repo.set_item_tags(uid, iid, auto_tags_for(it["kind"], it["source"], it["url"]), auto=True)
+        text = " ".join([it["title"], it["body"], *(c["text"] for c in repo.checklist(uid, iid))])
+        # #21: existing tags named in the note (or matching their trigger keywords) are filed automatically, marked auto
+        repo.set_item_tags(uid, iid, [*auto_tags_for(it["kind"], it["source"], it["url"]), *repo.keyword_tags(uid, text)], auto=True)
 
 
 def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None = None, title: str | None = None,
                  tags: list[str] | None = None, source: str = "web", local_only: bool = False, kind: str | None = None,
-                 files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None) -> dict:
+                 files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None,
+                 pages: list[str] | None = None) -> dict:
     """Create an item (+assets) in user `uid`'s library, tag it, and queue/process enrichment. Raises security.UploadError / ValueError."""
     repo, st = state.repo, state.settings
     if source not in SOURCES:
         raise ValueError(f"source must be one of {sorted(SOURCES)}")
     text, title = (text or "").strip(), (title or "").strip()
+    text, p1 = extract_pages(text)
+    title, p2 = extract_pages(title)
+    pages = list(dict.fromkeys([*(pages or []), *p1, *p2]))
+    for n in pages:
+        repo._page_name(n)  # validate before anything is written
     if url and not URL_RE.match(url.strip()):
         raise ValueError("url must be http(s)")
     url = url.strip() if url else None
@@ -151,8 +170,11 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
             (st.upload_dir / up.stored_name).unlink(missing_ok=True)
         raise
     sync_auto_tags(repo, uid, iid)
+    if source in CHAT_SOURCES:  # #17: a bare follow-up (#tag, page:, colour) applies to this item for a few minutes
+        repo.kv_set(f"last:{uid}:{source}", {"id": iid, "at": time.time()})
     manual = list(dict.fromkeys([*(tags or []), *extract_hashtags(f"{title} {text}")]))
     repo.add_manual_tags(uid, iid, manual)
+    repo.add_to_pages(uid, iid, pages)
     if sync:
         from .worker import process_item
         process_item(state, iid)
@@ -201,3 +223,87 @@ def try_pair(state: AppState, kind: str, external_id: str, text: str) -> str | N
     state.pair_sender.fail(key)
     state.pair_global.fail("all")
     return "That code is invalid or has expired. Generate a new one in Elestash Settings."
+
+
+# ---------- chat colour command (#29) ----------
+COLOR_CMD_RE = re.compile(r"^/?colou?r\s+(?:#?(\d+|last)\s+)?(\S+)(?:\s+(card|text|border))?\s*$", re.I)
+
+
+def try_color(state: AppState, uid: int, text: str) -> str | None:
+    """`color [id|last] <name|#hex> [card|text|border]` or `color [id|last] clear`. None means: not a colour command."""
+    m = COLOR_CMD_RE.match((text or "").strip())
+    if not m:
+        return None
+    ref, val, target = m[1], m[2], (m[3] or "card").lower()
+    clear = val.lower() in ("clear", "none", "default", "reset")
+    if not clear:
+        try:
+            norm_color(val)
+        except ValueError:
+            return None  # "color theory" is a note, not a command: never swallow content
+    if ref in (None, "last"):
+        row = state.repo.q1("SELECT id FROM items WHERE user_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", uid)
+        iid = row["id"] if row else None
+    else:
+        iid = int(ref)
+    if iid is None or not state.repo.owns(uid, iid):
+        return "I couldn't find that item."
+    try:
+        if clear:
+            state.repo.update_item(uid, iid, color="")
+            return f"Color cleared (#{iid})"
+        state.repo.update_item(uid, iid, color=val, color_target=target)
+    except ValueError as e:
+        return str(e)
+    return f"Colored #{iid} ({target}) ✓"
+
+
+# ---------- suggestions (#21): local only (keywords + embeddings of your own items); never sent to any AI provider ----------
+def suggestions(state: AppState, uid: int, iid: int) -> dict | None:
+    from .reminders import default_time, parse_when
+    repo = state.repo
+    it = repo.get_item(uid, iid)
+    if not it:
+        return None
+    ignored = set(it["meta"].get("ignored_suggestions", []))
+    have_t, have_p = {t["name"] for t in it["tags"]}, {p["name"].lower() for p in it["pages"]}
+    tags: dict[str, str] = {}
+    pages: dict[str, dict] = {}
+    row = repo.q1("SELECT embedding FROM items WHERE id=? AND user_id=?", iid, uid)
+    if row and row["embedding"]:
+        import numpy as np
+        ids, mat = repo.embedding_matrix(uid, {})
+        v = np.frombuffer(row["embedding"], dtype=np.float32)
+        if len(ids) and mat.shape[1] == len(v):
+            sims = mat @ v
+            near = [ids[k] for k in np.argsort(-sims)[:6] if ids[k] != iid and sims[k] >= 0.45][:5]
+            if near:
+                ph = ",".join("?" * len(near))
+                for r in repo.q(f"SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.auto=0 AND t.user_id=? "
+                                f"AND it.item_id IN ({ph})", uid, *near):
+                    tags[r["name"]] = "similar items use it"
+                for r in repo.q(f"SELECT p.id, p.name FROM item_pages ip JOIN pages p ON p.id=ip.page_id WHERE p.user_id=? "
+                                f"AND ip.item_id IN ({ph})", uid, *near):
+                    pages[r["name"]] = {"id": r["id"], "name": r["name"], "reason": "similar items are on it"}
+    text = " ".join([it["title"], it["body"], *(c["text"] for c in it["checklist"])])
+    for n in repo.keyword_tags(uid, text):
+        tags.setdefault(n, "mentioned in the item")
+    out_t = [{"name": n, "reason": r} for n, r in tags.items() if n not in have_t and f"tag:{n}" not in ignored]
+    out_p = [p for n, p in pages.items() if n.lower() not in have_p and f"page:{n}" not in ignored]
+    rem = None
+    if "reminder" not in ignored and not repo.q1("SELECT 1 x FROM reminders WHERE item_id=? AND user_id=?", iid, uid):
+        prefs = repo.prefs(uid)
+        when = parse_when(text.strip(), tz=prefs.get("timezone") or "UTC", default=default_time(prefs))
+        if when:
+            rem = {"due_at": when.isoformat(timespec="seconds"), "reason": "a date was mentioned"}
+    return {"tags": out_t[:5], "pages": out_p[:3], "reminder": rem}
+
+
+def ignore_suggestion(repo: Repo, uid: int, iid: int, kind: str, name: str) -> bool:
+    it = repo.get_item(uid, iid)
+    if not it:
+        return False
+    meta = it["meta"]
+    key = "reminder" if kind == "reminder" else f"{kind}:{name}"
+    meta["ignored_suggestions"] = list(dict.fromkeys([*meta.get("ignored_suggestions", []), key]))[-100:]
+    return repo.update_item(uid, iid, meta=meta)
