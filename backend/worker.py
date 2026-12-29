@@ -36,7 +36,7 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
                         parts.append(state.transcriber.transcribe(path))
                 except Exception as e:
                     failures.append(f"{a['filename']}: {str(e)[:120]}")
-            if item["url"]:
+            if item["url"] and (meta.get("browser") or {}).get("fetch_preview") is not False:  # browser captures can opt out of any outbound fetch
                 _process_url(state, item, parts, meta, failures)
             repo.update_item(uid, iid, content="\n\n".join(p for p in parts if p), meta=meta)
             fresh = repo.get_item(uid, iid)

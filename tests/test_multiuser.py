@@ -86,7 +86,7 @@ OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /a
             "GET /api/v1/auth/me", "POST /api/v1/auth/password", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
             # chat linking: session-only, covered by tests/test_pairing.py
             "GET /api/v1/settings/linked-accounts", "POST /api/v1/settings/pairing-code",
-            "POST /api/v1/settings/extension-pairing-code", "GET /api/v1/extension/connection", "DELETE /api/v1/extension/connection", "GET /api/v1/extension/tags",
+            "POST /api/v1/settings/extension-pairing-code", "GET /api/v1/extension/connection", "DELETE /api/v1/extension/connection", "GET /api/v1/extension/tags", "POST /api/v1/extension/capture",
             "DELETE /api/v1/settings/linked-accounts/{kind}/{external_id}",
             # batch B: cross-user cases are in tests/test_batch_b.py
             "POST /api/v1/items/bulk", "POST /api/v1/items/bulk/undo", "POST /api/v1/items/link", "POST /api/v1/items/reorder", "GET /api/v1/items/{iid}/related",
