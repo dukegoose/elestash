@@ -1,3 +1,4 @@
+import secrets
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +16,10 @@ _DUMMY = security.hash_password("dummy-password-for-timing")
 class Creds(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+
+
+class SetupIn(Creds):
+    setup_code: str = Field(default="", max_length=256)
 
 
 class PasswordChange(BaseModel):
@@ -41,7 +46,7 @@ def setup_status(state: AppState = Depends(get_state)):
 
 
 @router.post("/setup", status_code=201)
-def setup(body: Creds, request: Request, resp: Response, state: AppState = Depends(get_state)):
+def setup(body: SetupIn, request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
     if not NAME_RE.fullmatch(body.username.strip()):
         raise HTTPException(422, "username may only contain letters, digits, . _ @ - (max 64)")
@@ -50,7 +55,17 @@ def setup(body: Creds, request: Request, resp: Response, state: AppState = Depen
     with state.repo.lock:  # first-run only; atomic with the insert
         if state.repo.user_count() > 0:
             raise HTTPException(409, "setup already completed")
+        key = f"setup:{client_ip(request, state.settings)}"
+        if state.limiter.blocked(key):
+            raise HTTPException(429, "too many failed attempts; try again later")
+        sent = body.setup_code
+        if state.setup_code_generated:  # shown grouped and in capitals; env-supplied codes match exactly
+            sent = sent.replace("-", "").replace(" ", "").upper()
+        if not state.setup_code or not secrets.compare_digest(sent.encode(), state.setup_code.encode()):
+            state.limiter.fail(key)
+            raise HTTPException(403, "incorrect setup code; find it in the Elestash container log")
         uid = state.repo.create_user(body.username.strip(), security.hash_password(body.password), admin=True)  # first account = administrator
+        state.setup_code = None  # one use; kept if create_user raised
     _login(state, resp, uid)
     return {"id": uid, "username": body.username.strip()}
 

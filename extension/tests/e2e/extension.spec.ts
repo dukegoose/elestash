@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createTestServer, freePort, type TestServer } from "./server.ts";
+import { createTestServer, freePort, SETUP_CODE, type TestServer } from "./server.ts";
 
 const ext = resolve(import.meta.dirname, "../..");
 const SHOTS = join(ext, "e2e-shots");
@@ -154,6 +154,7 @@ test.describe.serial("Save to Elestash", () => {
   test("1. create user, pair with a pairing code from web settings", async () => {
     web = await context.newPage();
     await web.goto(server.origin);
+    await web.getByLabel("Setup code").fill(SETUP_CODE);
     await web.getByLabel("Email or username").fill(USER.name);
     await web.getByLabel("Password", { exact: true }).fill(USER.password);
     await web.getByLabel("Confirm password").fill(USER.password);

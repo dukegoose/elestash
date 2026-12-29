@@ -41,6 +41,8 @@ class AppState:
     ext_pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))
     worker: Any = None
     connectors: dict = field(default_factory=dict)
+    setup_code: str | None = None  # in memory only; set while no administrator exists
+    setup_code_generated: bool = False
     latest_version: str | None = None  # cached result of the daily update check
 
     def unlink(self, names):

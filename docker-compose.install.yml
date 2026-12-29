@@ -2,6 +2,7 @@ name: elestash
 # Elestash: copy-paste stack for Docker Compose or Portainer (Stacks > Add stack > Web editor).
 # Uses the prebuilt image and a named volume, so it runs on any Docker host without edits.
 # Open http://<host>:27246 and create the administrator account on the first visit.
+# First run: find the one-time setup code with `docker logs elestash` (or set ELESTASH_SETUP_CODE) and enter it on the setup screen.
 # Every setting below is optional; the defaults work as they are.
 services:
   elestash:
@@ -13,6 +14,7 @@ services:
       - "${ELESTASH_HOST_PORT:-27246}:27246"   # change the left side to use another host port
     environment:
       ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}                  # blank = auto-generate and keep in the data volume
+      ELESTASH_SETUP_CODE: ${ELESTASH_SETUP_CODE:-}  # blank = print a random first-run code in the container log
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}          # max size of one upload, in MB
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search

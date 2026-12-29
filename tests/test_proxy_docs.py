@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from backend import main
 from backend.config import Settings
 from backend.deps import client_ip
-from tests.conftest import FakeEmbedder, FakeTranscriber, make_settings
+from tests.conftest import FakeEmbedder, FakeTranscriber, make_settings, setup_admin
 
 
 class Req:
@@ -64,7 +64,7 @@ def test_invalid_settings_rejected(kw):
 def test_login_limiter_uses_forwarded_ip_only_when_trusted(tmp_path):
     def attempts(**kw):
         c = TestClient(main.create_app(make_settings(tmp_path, **kw), FakeEmbedder(), FakeTranscriber()))
-        c.post("/api/v1/auth/setup", json={"username": "admin", "password": "correct horse battery"})
+        setup_admin(c)
         codes = []
         for i in range(12):  # attacker rotates a spoofed XFF and the username to dodge both keys
             codes.append(c.post("/api/v1/auth/login", json={"username": f"u{i}", "password": "wrongwrong"},

@@ -60,7 +60,7 @@ export type Filter = { kind?: string; source?: string; tag?: string; tags?: stri
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
-  setup: (username: string, password: string) => req("POST", "/api/v1/auth/setup", { username, password }),
+  setup: (username: string, password: string, setup_code: string) => req("POST", "/api/v1/auth/setup", { username, password, setup_code }),
   login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
   logout: () => req("POST", "/api/v1/auth/logout"),
   me: () => get<Me>("/api/v1/auth/me"),

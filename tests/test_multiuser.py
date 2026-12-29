@@ -15,7 +15,7 @@ from backend.connectors.telegram_bot import TelegramConnector
 from backend.db import Repo
 from backend.main import create_app
 from backend.service import save_connector_config
-from .conftest import PW, FakeEmbedder, FakeTranscriber, bearer, make_settings, tagnames
+from .conftest import PW, FakeEmbedder, FakeTranscriber, bearer, make_settings, setup_admin, tagnames
 from .test_connectors import FakeTG, mail, upd
 
 PW2 = "another long passphrase"
@@ -236,7 +236,7 @@ def test_api_responses_not_cacheable(client, world):
 def test_first_account_is_admin_and_no_public_signup(client, anon, bob):
     assert client.get("/api/v1/auth/me").json()["is_admin"] is True
     assert bob.get("/api/v1/auth/me").json()["is_admin"] is False
-    assert anon.post("/api/v1/auth/setup", json={"username": "x", "password": PW}).status_code == 409
+    assert setup_admin(anon, "x").status_code == 409
     assert anon.post("/api/v1/users", json={"username": "x", "password": PW}).status_code == 401
     assert bob.post("/api/v1/users", json={"username": "x", "password": PW}).status_code == 403
 
@@ -608,7 +608,7 @@ def test_fresh_database_setup(tmp_path):
     assert r.q1("PRAGMA user_version")["user_version"] == 11 and r.user_count() == 0
     c = TestClient(app)
     assert c.get("/api/v1/auth/setup-status").json() == {"setup_required": True}
-    assert c.post("/api/v1/auth/setup", json={"username": "first", "password": PW}).status_code == 201
+    assert setup_admin(c, "first").status_code == 201
     assert c.get("/api/v1/auth/me").json()["is_admin"] is True
     assert c.post("/api/v1/capture", json={"text": "works on a fresh db"}).status_code == 201
 

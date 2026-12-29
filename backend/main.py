@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import secrets
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -16,7 +17,7 @@ from .media import Transcriber
 from .reminders import scheduler_loop
 from .routes import ai, auth, extension, health, items, push, reminders, settings, tags, updates, users
 from .search import Embedder
-from .service import AppState
+from .service import PAIR_ALPHABET, AppState
 from .updates import update_loop
 from .worker import Worker
 
@@ -48,10 +49,23 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                      transcriber=transcriber or Transcriber(cfg.whisper_model, cfg.model_dir / "whisper"),
                      fernet=security.make_fernet(cfg.secret_key))
     state.worker = None
+    if state.repo.user_count() == 0:  # existing installs get no code
+        if cfg.setup_code:
+            if not 12 <= len(cfg.setup_code) <= 256:
+                raise ValueError("ELESTASH_SETUP_CODE must be 12 to 256 characters (or leave it empty to generate a code)")
+            state.setup_code = cfg.setup_code
+        else:
+            state.setup_code, state.setup_code_generated = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(16)), True
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
         tasks = []
+        if state.setup_code and state.setup_code_generated:
+            c = state.setup_code
+            print(f"Elestash setup code: {'-'.join(c[i:i + 4] for i in range(0, 16, 4))}\n"
+                  "Enter it on the setup screen to create the administrator account. A new code is generated if Elestash restarts before setup finishes.", flush=True)
+        elif state.setup_code:
+            print("Elestash setup code: using ELESTASH_SETUP_CODE. Enter it on the setup screen to create the administrator account.", flush=True)
         if not cfg.disable_background:
             state.worker = Worker(state)
             await state.worker.start()

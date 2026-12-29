@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     disable_link_previews: bool = False
     cookie_secure: bool = False
     update_check: bool = True  # daily GET of the latest version number from GitHub; false = no requests
+    setup_code: str = ""  # optional first-run setup code for automated installs; empty = generate one and print it at startup
     enable_api_docs: bool = False
     trusted_proxies: str = ""  # comma-separated CIDRs / single IPs; empty = ignore all forwarded headers
     client_ip_header: str = "x-forwarded-for"  # or "cf-connecting-ip"; only read when the peer is trusted

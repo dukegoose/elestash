@@ -4,6 +4,13 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### First-run setup protection
+- A fresh install now requires a one-time setup code to create the administrator account, so someone who reaches the page first cannot take it. Elestash prints a random code in the container log at startup (`docker logs elestash`; in Portainer, Containers → elestash → Logs). A restart before setup finishes prints a new code.
+- Automated installs can set `ELESTASH_SETUP_CODE` (12 to 256 characters). It is never logged. There is no option to turn the check off.
+- The setup screen has a new "Setup code" field. Wrong codes get `403`; 5 wrong attempts per 5 minutes per client address get `429`. The code is held in memory only and stops working once the administrator exists.
+- API: `POST /api/v1/auth/setup` now requires `setup_code`. `GET /api/v1/auth/setup-status` and login are unchanged.
+- Existing installs: no action needed, no code is generated, and no migration runs.
+
 ## 0.3.2 - 2026-12-29
 
 ### Linked items on cards

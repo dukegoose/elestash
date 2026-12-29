@@ -34,9 +34,10 @@ The first time you search or transcribe, Elestash downloads its search and speec
 ## Part 4: Create your account
 
 1. In a browser, open `http://<unraid-ip>:27246` (for example `http://192.168.1.50:27246`).
-2. The first-run screen asks you to create the admin account. Choose a username and a password of at least 10 characters.
-3. That screen only appears once. After this, everyone has to sign in.
-4. This first account is the **administrator**. It can add other people, but it cannot read their notes, and they cannot read yours.
+2. The first-run screen asks for a **setup code**. In Portainer open **Containers → elestash → Logs** and copy the line "Elestash setup code: XXXX-XXXX-XXXX-XXXX". (Or set `ELESTASH_SETUP_CODE` in the stack's environment variables and use that value.)
+3. Enter the code, then choose a username and a password of at least 10 characters.
+4. That screen only appears once, and the code stops working when the account exists. After this, everyone has to sign in.
+5. This first account is the **administrator**. It can add other people, but it cannot read their notes, and they cannot read yours.
 
 ## Adding other people (optional)
 
@@ -143,6 +144,7 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 - **"unauthorized" or "denied" when pulling the image**: check that the image name is `ghcr.io/dukegoose/elestash:latest`. If Portainer has an old `ghcr.io` registry login, remove the outdated credentials and try again.
 - **Slack does not answer**: check Settings → Slack App is Enabled with both tokens saved, and that the app manifest was applied (Socket Mode on, `message.im` event, the three bot scopes). Then look at **Containers → elestash → Logs** for "slack connection failed". If a person's DMs are ignored they have not paired yet.
 - **"Too many attempts" when pairing**: wait about 10 minutes, then create a fresh code.
+- **Setup code is rejected**: the code changes every time Elestash restarts before setup is finished. Open **Containers → elestash → Logs** and use the latest "Elestash setup code" line. Five wrong tries from one address block it for about 5 minutes.
 - **Page does not load**: check the container is running and nothing else uses port 27246.
 
 ## Lock-screen reminders (Web Push) and the morning digest

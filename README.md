@@ -102,6 +102,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 
 ### Users and privacy
 - **Multiple users**: one instance serves a household or small team, and each person has a private library that nobody else, including the administrator, can read. There is no public sign-up.
+- **Protected first run**: a fresh install asks for a one-time setup code (printed in the container log, or set with `ELESTASH_SETUP_CODE`) before anyone can create the administrator account.
 - **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
 - **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
 - **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
@@ -154,6 +155,7 @@ services:
       - "${ELESTASH_HOST_PORT:-27246}:27246"   # change the left side to use another host port
     environment:
       ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}                  # blank = auto-generate and keep in the data volume
+      ELESTASH_SETUP_CODE: ${ELESTASH_SETUP_CODE:-}                  # blank = print a random first-run code in the log
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}          # max size of one upload, in MB
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
@@ -171,7 +173,7 @@ volumes:
   elestash_data:
 ```
 
-**First run:** open http://localhost:27246 (or `http://<host>:27246` for another machine) and create the administrator account right away. The password needs at least 10 characters.
+**First run:** run `docker logs elestash` and copy the setup code. Open http://localhost:27246 (or `http://<host>:27246` for another machine), enter the code and create the administrator account right away. The password needs at least 10 characters. If Elestash restarts before you finish, it prints a new code. If you set `ELESTASH_SETUP_CODE`, use that value instead.
 
 **Check that it is running:**
 
@@ -198,7 +200,7 @@ cp .env.example .env
 docker compose up -d --build      # http://localhost:27246
 ```
 
-Open http://localhost:27246 and create the administrator account. Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
+Run `docker logs elestash` to find the setup code, open http://localhost:27246 and create the administrator account with it (or set `ELESTASH_SETUP_CODE` in `.env`). Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
 
 **Note:** both installation methods use the same project name, container name and data volume. Use only one of them on the same Docker host, unless you change these names.
 
@@ -252,6 +254,8 @@ sourdough this week
 **Result:** the page appears in your library with the `#browser` tag. If the server is offline, the extension keeps the capture and sends it later. See the [browser extension guide](docs/BROWSER_EXTENSION.md).
 
 ### Use the HTTP API
+
+**API change:** `POST /api/v1/auth/setup` now also requires `setup_code` in the JSON body (`{"username": ..., "password": ..., "setup_code": ...}`). A missing or wrong code returns `403`; repeated wrong codes from one address return `429`; once an administrator exists it returns `409`. Login and all other endpoints are unchanged.
 
 In **Settings → API Tokens & iOS Shortcut**, create a token with **Full access** to try all examples below. A **Capture only** token is enough if you only save items. Set the token and the server address:
 
@@ -356,6 +360,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | --- | --- | --- |
 | `ELESTASH_DATA_DIR` | `./data` (`/data` in the image) | Folder for the database, uploads, models and the generated secret key. |
 | `ELESTASH_SECRET_KEY` | empty | Key used to encrypt connector secrets. Empty generates one and saves it to `<data dir>/.secret_key` (mode 600). Keep it: without it saved secrets cannot be read. |
+| `ELESTASH_SETUP_CODE` | empty | Optional one-time code for automated first-run setup, 12–256 characters. Empty prints a random code in the container log at startup. Used only while no administrator exists; never logged; a value outside 12–256 characters stops startup on a fresh install. |
 | `ELESTASH_HOST` | `0.0.0.0` | Address the server binds to. |
 | `ELESTASH_PORT` | `27246` | Port the server listens on. |
 | `ELESTASH_HOST_PORT` | `27246` | Docker Compose only: host port published for the container. |
@@ -378,7 +383,7 @@ Email, Telegram, Slack and AI provider settings are configured in the web UI (Se
 
 ## First run and users
 
-1. Open the app and create the **administrator** account on the setup screen (it appears only once; passwords need at least 10 characters).
+1. Find the **setup code** in the container log (`docker logs elestash`) or use your `ELESTASH_SETUP_CODE`. Open the app and enter it on the setup screen to create the **administrator** account (it appears only once; passwords need at least 10 characters). The code stops working as soon as the account exists.
 2. The administrator adds everyone else in **Settings → Users**. There is no public sign-up.
 3. Each person has a **private library**: items, files, tags, search, reminders, checklists, trash and Ask-your-library are scoped to the signed-in user. Another user's items answer `404`.
 
@@ -466,6 +471,8 @@ docker compose pull && docker compose up -d
 git pull && docker compose up -d --build
 ```
 
+Existing installs need no action: if any user already exists, no setup code is generated or printed and login is unchanged. Only a fresh or fully reset data volume asks for a code.
+
 For Portainer, redeploy the stack with **Re-pull image** on to update it (see [docs/PORTAINER.md](docs/PORTAINER.md#updating)). Database upgrades run automatically at startup.
 
 - A single-user install moves to the multi-user layout on first start: everything goes to the first account (which becomes the administrator). Elestash first writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat.
@@ -481,6 +488,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Argon2id password hashing; SHA-256-hashed session and API tokens (API tokens are shown once).
 - HttpOnly, SameSite=Lax cookies, with an optional `Secure` flag; same-origin check on cookie-authenticated writes.
 - Login rate limiting.
+- A one-time setup code protects first-run administrator creation. It is held in memory, printed in the container log (anyone who can read the log can see it), cleared once the administrator exists, and limited to 5 wrong attempts per 5 minutes per client address.
 - Connector secrets are Fernet-encrypted (key derived from `ELESTASH_SECRET_KEY`) and never returned by the API.
 - SSRF guard on every fetch and redirect hop (public IPs only, connection pinned to the validated IP).
 - Uploads restricted by extension, MIME type and size, stored under random UUID names, and served with `nosniff`.

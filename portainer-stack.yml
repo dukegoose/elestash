@@ -12,6 +12,7 @@ services:
       - "${ELESTASH_HOST_PORT:-27246}:27246"
     environment:
       ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}            # SECRET. Blank = auto-generate into the data folder.
+      ELESTASH_SETUP_CODE: ${ELESTASH_SETUP_CODE:-}  # blank = print a random first-run code in the container log
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}

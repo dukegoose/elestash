@@ -146,10 +146,10 @@ def test_link_preview_extraction(client, cap, monkeypatch):
 def test_link_previews_can_be_disabled(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from backend.main import create_app
-    from .conftest import FakeEmbedder, FakeTranscriber, PW, make_settings
+    from .conftest import FakeEmbedder, FakeTranscriber, PW, make_settings, setup_admin
     monkeypatch.setattr(security, "safe_fetch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("fetched")))
     c = TestClient(create_app(make_settings(tmp_path, disable_link_previews=True), FakeEmbedder(), FakeTranscriber()))
-    c.post("/api/v1/auth/setup", json={"username": "a", "password": PW})
+    setup_admin(c, "a")
     r = c.post("/api/v1/capture?sync=true", json={"url": "https://example.org/x"}).json()
     assert r["processing_status"] == "ready" and r["title"] == "https://example.org/x"
 
@@ -184,10 +184,10 @@ def test_async_worker_pipeline(app):
     """Real lifespan: capture returns 201 immediately with pending status; the queue then finishes it."""
     import time
     from fastapi.testclient import TestClient
-    from .conftest import PW
+    from .conftest import setup_admin
     app.state.cap.settings.disable_background = False
     with TestClient(app) as c:
-        c.post("/api/v1/auth/setup", json={"username": "a", "password": PW})
+        setup_admin(c, "a")
         r = c.post("/api/v1/capture", json={"text": "async note about zeppelins"})
         assert r.status_code == 201 and r.json()["processing_status"] in ("pending", "processing", "ready")
         for _ in range(50):
