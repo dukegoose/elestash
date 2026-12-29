@@ -155,6 +155,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const barTags = treeTags.filter((t) => showHidden || !t.hidden || sel.includes(t.name));
   const hasHidden = tags.some((t) => t.hidden);
   const go = (v: View) => { setView(v); setSel([]); setPage(null); setOpen(null); };
+  const home = () => { go("all"); setQ(""); setDq(""); setKind(""); setSource(""); setStart(""); setEnd(""); setSheet(false); };
   const exitSelect = () => { setSelecting(false); setPicked([]); };
   const dropOnPage = (pid: number, e: React.DragEvent) => {
     e.preventDefault(); setDropOn(null);
@@ -212,7 +213,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       {/* Sidebar (desktop) */}
       <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
         <div className="flex items-center gap-2 px-5 pb-3 pt-5">
-          <Logo className="h-8" />
+          <button type="button" aria-label="Go to main view" onClick={home} className="logo-home cursor-pointer"><Logo className="h-8" /></button>
           <span className="tnum text-xs text-mute">v{__APP_VERSION__}</span>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
@@ -255,7 +256,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         {/* Header */}
         <header className="frost safe-t sticky top-0 z-20 border-b border-line">
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2.5 lg:px-6">
-            <Logo mark className="h-8 shrink-0 lg:hidden" />
+            <button type="button" aria-label="Go to main view" onClick={home} className="shrink-0 logo-home cursor-pointer lg:hidden"><Logo mark className="h-8" /></button>
             {isFeed ? searchBar : <h1 className="flex-1 truncate px-1 text-xl font-semibold lg:text-2xl">{title}</h1>}
             <button className="icon-btn !h-11 !w-11 lg:hidden" aria-label="Ask Your Library" onClick={() => go("ask")}><Sparkles size={20} /></button>
             <div className="hidden lg:block"><ThemeSwitch compact /></div>

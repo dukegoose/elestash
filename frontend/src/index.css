@@ -42,6 +42,9 @@ h1, h2, h3 { letter-spacing: -0.022em; }
 .input { width: 100%; min-height: 44px; padding: 0 14px; border-radius: 10px; background: var(--sunk); border: 1px solid transparent; outline: none; font-size: 16px; }
 .input:focus { border-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.logo-home { display: flex; border-radius: 6px; }
+@media (min-width: 64rem) { .logo-home.lg\:hidden { display: none; } }
+.logo-home:focus-visible { outline: none; background: color-mix(in srgb, var(--accent) 14%, transparent); }
 /* Composer: no square outline; the rounded card shows keyboard focus via its border (same 1px width, no shift). */
 #composer:focus, #composer:focus-visible { outline: none; }
 .card:has(#composer:focus-visible) { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }

@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Logo returns to the main view
+- Clicking the Elestash logo (desktop sidebar, or the mark at top left on mobile) goes back to the main items view from Settings or anywhere else. It also closes any open item and clears search and filters.
+
 ### Dependency updates
 - Docker and CI now use Python 3.14 and Node 26. Python 3.13 or later remains supported.
 - Updated the GitHub Actions used to build, test, and publish the app and browser extension.
