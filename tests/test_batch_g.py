@@ -226,3 +226,19 @@ def test_v9_to_v10_migration_and_cascade(tmp_path, state, client):
     _add(state, cid, "https://push.example.net/carl")
     state.remove_user(cid)
     assert state.repo.q("SELECT 1 FROM push_subscriptions WHERE user_id=?", cid) == []
+
+
+def _vapid_sub(state):
+    h = webpush.vapid_header(state, "https://push.example.net/s/abc")
+    claims = h.removeprefix("vapid t=").split(", k=")[0].split(".")[1]
+    return json.loads(b64(claims))["sub"]
+
+
+def test_vapid_subject_empty_falls_back_to_default(state, monkeypatch):
+    for value in ("", "   "):
+        monkeypatch.setenv("ELESTASH_VAPID_SUBJECT", value)
+        assert _vapid_sub(state) == "mailto:admin@example.com"
+    monkeypatch.delenv("ELESTASH_VAPID_SUBJECT")
+    assert _vapid_sub(state) == "mailto:admin@example.com"
+    monkeypatch.setenv("ELESTASH_VAPID_SUBJECT", "mailto:me@example.org")
+    assert _vapid_sub(state) == "mailto:me@example.org"

@@ -63,7 +63,7 @@ def vapid_header(state, endpoint: str) -> str:
     key = _vapid_key(state)
     head = b64u(json.dumps({"typ": "JWT", "alg": "ES256"}).encode())
     claims = b64u(json.dumps({"aud": f"{p.scheme}://{p.netloc}", "exp": int(time.time()) + 12 * 3600,
-                              "sub": os.environ.get("ELESTASH_VAPID_SUBJECT", "mailto:admin@example.com")}).encode())
+                              "sub": (os.environ.get("ELESTASH_VAPID_SUBJECT", "").strip() or "mailto:admin@example.com")}).encode())
     r, s = decode_dss_signature(key.sign(f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256())))
     return f"vapid t={head}.{claims}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}, k={public_key(state)}"
 

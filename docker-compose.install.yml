@@ -1,0 +1,29 @@
+name: elestash
+# Elestash: copy-paste stack for Docker Compose or Portainer (Stacks > Add stack > Web editor).
+# Uses the prebuilt image and a named volume, so it runs on any Docker host without edits.
+# Open http://<host>:27246 and create the administrator account on the first visit.
+# Every setting below is optional; the defaults work as they are.
+services:
+  elestash:
+    image: ghcr.io/dukegoose/elestash:latest
+    container_name: elestash
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "${ELESTASH_HOST_PORT:-27246}:27246"   # change the left side to use another host port
+    environment:
+      ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}                  # blank = auto-generate and keep in the data volume
+      ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}          # max size of one upload, in MB
+      ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
+      ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
+      ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}  # true = never fetch link previews
+      ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}        # true once served over HTTPS
+      ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}    # true exposes /api/docs
+      ELESTASH_TRUSTED_PROXIES: ${ELESTASH_TRUSTED_PROXIES:-}         # reverse proxy IPs/CIDRs; blank = ignore forwarded headers
+      ELESTASH_CLIENT_IP_HEADER: ${ELESTASH_CLIENT_IP_HEADER:-x-forwarded-for}  # or cf-connecting-ip
+      ELESTASH_VAPID_SUBJECT: ${ELESTASH_VAPID_SUBJECT:-mailto:admin@example.com}  # mailto: or https: contact for Web Push
+    volumes:
+      - elestash_data:/data   # database, uploads, models and secret key
+
+volumes:
+  elestash_data:

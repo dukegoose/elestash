@@ -17,6 +17,49 @@ To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
 
 First visit: create the administrator account on the setup screen (it only appears once). The administrator then adds everyone else in Settings → Users; there is no public sign-up. See [docs/PORTAINER.md](docs/PORTAINER.md) for unRaid/Portainer, HTTPS, connectors and backups, and [docs/IOS_SHORTCUT.md](docs/IOS_SHORTCUT.md) for the iOS share sheet.
 
+### Install from the prebuilt image (Docker or Portainer)
+
+The file [`docker-compose.install.yml`](docker-compose.install.yml) uses the published image `ghcr.io/dukegoose/elestash:latest` and a named volume, so it works on any Docker host without edits. Copy it as shown, or paste the same YAML below.
+
+- **Docker:** save it as `docker-compose.yml` in an empty folder, then run `docker compose up -d` and open http://localhost:27246.
+- **Portainer:** go to **Stacks → Add stack**, give the stack a name, paste the YAML into the **Web editor**, and click **Deploy the stack**.
+
+While the image package is private, log in to `ghcr.io` first (`docker login ghcr.io` with a token that has `read:packages`), or add a ghcr.io registry in Portainer.
+
+```yaml
+name: elestash
+# Elestash: copy-paste stack for Docker Compose or Portainer (Stacks > Add stack > Web editor).
+# Uses the prebuilt image and a named volume, so it runs on any Docker host without edits.
+# Open http://<host>:27246 and create the administrator account on the first visit.
+# Every setting below is optional; the defaults work as they are.
+services:
+  elestash:
+    image: ghcr.io/dukegoose/elestash:latest
+    container_name: elestash
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "${ELESTASH_HOST_PORT:-27246}:27246"   # change the left side to use another host port
+    environment:
+      ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}                  # blank = auto-generate and keep in the data volume
+      ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}          # max size of one upload, in MB
+      ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
+      ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
+      ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}  # true = never fetch link previews
+      ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}        # true once served over HTTPS
+      ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}    # true exposes /api/docs
+      ELESTASH_TRUSTED_PROXIES: ${ELESTASH_TRUSTED_PROXIES:-}         # reverse proxy IPs/CIDRs; blank = ignore forwarded headers
+      ELESTASH_CLIENT_IP_HEADER: ${ELESTASH_CLIENT_IP_HEADER:-x-forwarded-for}  # or cf-connecting-ip
+      ELESTASH_VAPID_SUBJECT: ${ELESTASH_VAPID_SUBJECT:-mailto:admin@example.com}  # mailto: or https: contact for Web Push
+    volumes:
+      - elestash_data:/data   # database, uploads, models and secret key
+
+volumes:
+  elestash_data:
+```
+
+To update later, run `docker compose pull && docker compose up -d` (in Portainer, redeploy the stack with **Re-pull image** on).
+
 Development:
 
 ```bash
@@ -90,4 +133,4 @@ Configuration: `ELESTASH_*` environment variables (see `.env.example`). Legacy `
 
 ## Layout
 
-`backend/` FastAPI app (`db.py` repository layer is the seam for a Phase 2 Postgres + pgvector swap), `tests/` pytest suite, `docs/`, `Dockerfile`, `docker-compose.yml`, `portainer-stack.yml`.
+`backend/` FastAPI app (`db.py` repository layer is the seam for a Phase 2 Postgres + pgvector swap), `tests/` pytest suite, `docs/`, `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste), `portainer-stack.yml` (unRaid/Portainer).
