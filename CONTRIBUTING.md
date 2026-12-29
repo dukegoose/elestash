@@ -42,3 +42,7 @@ Tests use a fake embedder and transcriber, so they do not download models or nee
 - Follow the existing code style; see `.editorconfig` for whitespace settings.
 - Keep changes small and avoid new dependencies unless they are clearly worth it.
 - Never commit secrets, `.env` files or real user data.
+
+## License
+
+Elestash is licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)). Unless you explicitly state otherwise, any contribution you submit for inclusion is licensed under the same license, as described in section 5 of that license.

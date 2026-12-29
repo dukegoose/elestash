@@ -172,4 +172,6 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and th
 
 ## License
 
-A license has not been chosen yet, and this repository does not currently grant a license to use, copy or modify the code. This section will be updated before the repository is made public.
+Copyright 2026 onefortyseven creations llc.
+
+Elestash is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text. Third-party dependencies remain under their own licenses.

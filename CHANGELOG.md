@@ -4,6 +4,10 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Added license and public documentation
+- Elestash is now licensed under the Apache License, Version 2.0. Copyright 2026 onefortyseven creations llc.
+- Expanded the README and added screenshots, contributing guidelines, a code of conduct, a security policy, and contribution templates.
+
 ### Added trusted proxy settings, optional API docs, and CI test gate
 - `ELESTASH_TRUSTED_PROXIES` and `ELESTASH_CLIENT_IP_HEADER` let Elestash see the real visitor address behind a reverse proxy or Cloudflare Tunnel, so login rate limiting works per visitor.
 - The interactive API docs are now off by default; enable them with `ELESTASH_ENABLE_API_DOCS=true`.
