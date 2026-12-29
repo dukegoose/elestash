@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.3.1` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.3.2` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.3.2 - 2026-12-29
 
 ### Linked items on cards
 - Cards that have linked items show a link icon in the tag row (even with no tags). Clicking it shows only the linked items, with a "Linked to: ..." chip to clear the filter. The logo, All Items and the other sidebar entries also clear it.

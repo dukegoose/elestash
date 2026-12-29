@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.1-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.2-596852.svg)](#changelog)
 
-**Current version:** `0.3.1` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.3.2` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -88,7 +88,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
 - **Keyboard shortcuts**: **N** starts a new capture, **Ctrl+K** or **Cmd+K** opens search, and **Ctrl+Enter** or **Cmd+Enter** stashes what you wrote.
 - **Print / PDF**: print the items matching the current filters as a Letter page, 4×6 index cards or an 80 mm receipt roll, or save them as a PDF from the browser print dialog.
-- **Return to the main view**: click the Elestash logo to go back to all items from Settings or anywhere else, closing any open item and clearing search and filters. The desktop sidebar also shows the app version next to the logo.
+- **Return to the main view**: click the Elestash logo or **All Items** (in the sidebar or mobile menu) to go back to all items from Settings or anywhere else, closing any open item and clearing search and filters. The desktop sidebar also shows the app version next to the logo.
 - **Help and tour**: a Help page in the sidebar, and a welcome tour on the first visit that can be replayed from Settings or Help.
 
 ### Reminders and chat commands
@@ -182,7 +182,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.3.1", "extension_api_version": 1}
+{"status": "ok", "version": "0.3.2", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -520,6 +520,19 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.3.2 - 2026-12-29
+
+**Linked items on cards**
+- Cards with linked items show a link icon in the tag row. Click it to show only the linked items.
+- API: items in `GET /api/v1/items` include `link_count`, and `linked_to=<item id>` lists only the items linked to that item.
+
+**Update notice**
+- Administrators see an "update available" button beside the logo when a newer version exists on `main`. Clicking it opens the changelog.
+- The server checks once a day by fetching one public version file from GitHub, without sending cookies, identifiers or version information. Set `ELESTASH_UPDATE_CHECK=false` to disable the check.
+
+**Navigation**
+- **All Items** in the sidebar and mobile menu now returns to the main view like the logo, clearing search and filters and closing any open item. It is no longer highlighted while viewing a page.
 
 ### 0.3.1 - 2026-12-29
 
