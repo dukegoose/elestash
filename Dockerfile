@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---- Stage 1: build the web UI (Node 22) ----
-FROM node:22-slim AS web
+FROM node:26-slim AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
