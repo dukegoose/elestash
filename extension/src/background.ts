@@ -1,12 +1,21 @@
-import { extensionId, lockStorage, onInstalled, onMessage, openOptionsPage, setBadge } from "./browser.ts";
+import { extensionId, lockStorage, onCommand, onInstalled, onStartup, onMessage, openOptionsPage, setBadge, activeTab } from "./browser.ts";
+import { handleShortcut, registerActions, registerContextMenus } from "./actions.ts";
 
 // Messages are accepted only from this extension's own pages.
 export type BgMessage = { type: "badge"; text: string; color?: string; clearAfterMs?: number } | { type: "open-options" };
 
 lockStorage();
+registerActions();
 
 onInstalled((d) => {
+  void registerContextMenus();
   if (d.reason === "install") void openOptionsPage();
+});
+
+onStartup(() => void registerContextMenus());
+
+onCommand((name, tab) => {
+  if (name === "stash-immediately") void (async () => handleShortcut(tab ?? (await activeTab()) ?? undefined))();
 });
 
 onMessage((msg: BgMessage, sender) => {

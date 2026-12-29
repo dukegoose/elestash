@@ -19,7 +19,7 @@ const NAV: [View, string, typeof Inbox][] = [
 ];
 const KINDS = ["note", "checklist", "link", "image", "voice", "video", "file"];
 const PAGE_SIZE = 50;
-const SOURCES = ["web", "shortcut", "email", "telegram", "slack"];
+const SOURCES = ["web", "shortcut", "email", "telegram", "slack", "browser"];
 const DATE_HINT = /\b(today|yesterday|this week|last week|this month|last month|last \d+ days)\b/i;
 const useDesktop = () => {
   const [d, setD] = useState(() => matchMedia("(min-width:1024px)").matches);
@@ -100,6 +100,13 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       .catch((e) => { if (e?.name !== "AbortError") toast({ msg: errMsg(e) }); });
   };
   useEffect(() => () => ctl.current?.abort(), []);
+  useEffect(() => { // /?open=<id> deep link (from the browser extension): the Drawer fetches the item itself
+    const u = new URL(location.href), id = Number(u.searchParams.get("open"));
+    if (!u.searchParams.has("open")) return;
+    if (Number.isInteger(id) && id > 0) setOpen(id);
+    u.searchParams.delete("open");
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+  }, []);
   useEffect(() => { setLoading(true); setItems([]); count.current = 0; load(); }, [load]);
   // Poll while the worker is still transcribing / fetching.
   const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");

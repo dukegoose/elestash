@@ -75,7 +75,19 @@ export const extensionId = (): string => ext.runtime.id;
 export const sendMessage = (msg: unknown): Promise<any> => ext.runtime.sendMessage(msg);
 export const onMessage = (fn: (msg: any, sender: any) => void): void => ext.runtime.onMessage.addListener(fn);
 export const onInstalled = (fn: (d: { reason: string }) => void): void => ext.runtime.onInstalled.addListener(fn);
-export const onCommand = (fn: (name: string) => void): void => ext.commands.onCommand.addListener(fn);
+export const onStartup = (fn: () => void): void => ext.runtime.onStartup.addListener(fn);
+export const onCommand = (fn: (name: string, tab?: { id?: number; url?: string; title?: string }) => void): void => ext.commands.onCommand.addListener(fn);
+
+export type MenuClick = { menuItemId: string | number; selectionText?: string; linkUrl?: string; linkText?: string; srcUrl?: string; pageUrl?: string };
+export type MenuTab = { id?: number; url?: string; title?: string };
+export const onMenuClick = (fn: (info: MenuClick, tab?: MenuTab) => void): void => ext.contextMenus.onClicked.addListener(fn);
+/** Recreate the whole menu so reinstalls and updates never hit "duplicate id". */
+export async function setContextMenus(items: { id: string; title: string; contexts: string[] }[]): Promise<void> {
+  await ext.contextMenus.removeAll();
+  for (const i of items) ext.contextMenus.create(i);
+}
+export const openPopupWindow = (page: string): Promise<unknown> =>
+  ext.windows.create({ url: ext.runtime.getURL(page), type: "popup", width: 410, height: 640 });
 
 export async function setBadge(text: string, color = "#6B7A64"): Promise<void> {
   await ext.action.setBadgeText({ text });

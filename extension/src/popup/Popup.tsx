@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, describeError, fetchTags, sendCapture, type CapturePayload, type CaptureResult } from "../api.ts";
+import { ApiError, describeError, fetchTags, sendCapture, type CaptureResult } from "../api.ts";
 import { activeTab, hasHostPermission, openOptionsPage, openTab, runInTab, sendMessage } from "../browser.ts";
 import { extractPageSnapshot, type PageSnapshot } from "../capture.ts";
-import { addRecent, getCachedTags, getConnection, getPrefs, noteTagsUsed, setCachedTags, type Connection, type Tag } from "../storage.ts";
+import { buildPayload, loadDraft, removeDraft, type Draft } from "../actions.ts";
+import { addRecent, getCachedTags, getConnection, getLastCapture, getPrefs, noteTagsUsed, setCachedTags, type Connection, type Tag } from "../storage.ts";
 import { isCapturablePageUrl } from "../url.ts";
 import { Mark, isMac, useTheme } from "../ui.tsx";
 import type { Theme } from "../storage.ts";
@@ -15,6 +16,8 @@ type View =
   | { s: "done"; result: CaptureResult }
   | { s: "error"; message: string; reconnect: boolean };
 
+const imageWarning = (w: string[]) =>
+  w.includes("image_too_large") ? "it is too large" : w.includes("image_unsupported_format") ? "its format isn't supported" : "the download failed";
 const openSettings = () => void openOptionsPage().then(() => window.close());
 
 export function Popup() {
@@ -33,6 +36,8 @@ export function Popup() {
   const [skipPreview, setSkipPreview] = useState(false);
   const [known, setKnown] = useState<{ names: string[]; frequent: string[] }>({ names: [], frequent: [] });
   const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [lastErr, setLastErr] = useState("");
 
   useEffect(() => {
     void (async () => {
@@ -51,6 +56,19 @@ export function Popup() {
           })
           .catch(() => {}); // suggestions are optional
       }
+      const draftId = new URLSearchParams(location.search).get("draft");
+      if (draftId) {
+        const d = await loadDraft(draftId);
+        if (!d) return setView({ s: "error", message: "That capture is no longer available. Try stashing again.", reconnect: false });
+        setDraft(d);
+        setSnap(d.snap ? { ...d.snap, selection: d.selection ?? "" } : null);
+        setTitle(d.title);
+        setUrl(d.url);
+        if (d.kind === "selection") setMode("selection");
+        return setView({ s: "form" });
+      }
+      const last = await getLastCapture();
+      if (last && !last.ok && Date.now() - Date.parse(last.at) < 300_000) setLastErr(last.error ?? "");
       const tab = await activeTab();
       if (!tab?.url || !isCapturablePageUrl(tab.url)) return setView({ s: "restricted" });
       // Script injection can fail (PDF viewers, stores); fall back to the tab's own URL and title.
@@ -72,20 +90,12 @@ export function Popup() {
         return setView({ s: "error", message: "Elestash no longer has permission to reach your server. Reconnect to grant it again.", reconnect: true });
       }
       const useSel = mode === "selection" && !!snap?.selection;
-      const payload: CapturePayload = {
-        type: useSel ? "selection" : "page",
-        url, title: title.trim(), note: note.trim(), tags, local_only: localOnly,
-        captured_at: new Date().toISOString(),
-        ...(useSel ? { selection: snap!.selection } : {}),
-        ...(skipPreview ? { fetch_preview: false } : {}),
-        metadata: snap ? {
-          ...(snap.description && { description: snap.description }), ...(snap.author && { author: snap.author }),
-          ...(snap.site_name && { site_name: snap.site_name }), ...(snap.language && { language: snap.language }),
-          ...(snap.canonical_url && { canonical_url: snap.canonical_url }),
-        } : {},
-      };
+      const kind = draft && (draft.kind === "link" || draft.kind === "image") ? draft.kind : useSel ? "selection" : "page";
+      const payload = buildPayload({ kind, url, title, selection: snap?.selection, image_url: draft?.image_url, snap: draft?.kind === "link" ? null : snap },
+        { note, tags, localOnly, skipPreview });
       const result = await sendCapture(conn.serverUrl, conn.token, crypto.randomUUID(), payload);
       await Promise.all([noteTagsUsed(tags), addRecent({ title: payload.title || url, url, itemId: result.item_id, at: new Date().toISOString() })]);
+      if (draft) void removeDraft(draft.id);
       void sendMessage({ type: "badge", text: "✓", color: "#596852", clearAfterMs: 3000 });
       setView({ s: "done", result });
     } catch (e) {
@@ -138,7 +148,8 @@ export function Popup() {
 
       {view.s === "form" && (
         <div className="bd">
-          {snap?.selection && (
+          {lastErr && <div className="quote" role="alert">Last stash failed: {lastErr}</div>}
+          {snap?.selection && draft?.kind !== "link" && draft?.kind !== "image" && (
             <>
               <div className="seg" role="radiogroup" aria-label="What to stash">
                 {(["page", "selection"] as const).map((m) => (
@@ -164,7 +175,7 @@ export function Popup() {
           <button className="btn pri full" disabled={busy || !url} onClick={() => void stash()}>
             Stash <span className="kbd">{isMac() ? "⌘" : "Ctrl"}+Enter</span>
           </button>
-          {!snap && tabInfo.url && <span className="hint">Page details unavailable here. Stashing the address only.</span>}
+          {!snap && !draft && tabInfo.url && <span className="hint">Page details unavailable here. Stashing the address only.</span>}
         </div>
       )}
 
@@ -173,6 +184,9 @@ export function Popup() {
           <div className="circ" aria-hidden>✓</div>
           <h3 role="status">Stashed to Elestash</h3>
           <div className="sub">{title || url}</div>
+          {view.result.warnings?.some((w) => w.startsWith("image_")) && (
+            <p role="note">The image couldn't be saved ({imageWarning(view.result.warnings)}), so it was stashed as a link tagged <b>needs-media</b>.</p>
+          )}
           <div className="acts">
             <button className="btn pri" autoFocus onClick={() => void openTab(`${conn.serverUrl}/?open=${view.result.item_id}`).then(() => window.close())}>Open in Elestash</button>
             <button className="btn" onClick={() => window.close()}>Done</button>

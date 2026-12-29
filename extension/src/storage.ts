@@ -19,6 +19,12 @@ export type RecentSave = { title: string; url: string; itemId: number | null; at
 export const DEFAULT_PREFS: Prefs = { theme: "system", defaultTags: [], contextMenuMode: "immediate" };
 const MAX_RECENT = 10;
 
+export type LastCapture = { ok: boolean; at: string; title: string; error?: string };
+export const setLastCapture = (c: LastCapture) => storageSet({ lastCapture: c });
+export async function getLastCapture(): Promise<LastCapture | null> {
+  return ((await storageGet(["lastCapture"])).lastCapture as LastCapture | undefined) ?? null;
+}
+
 export async function getConnection(): Promise<Connection | null> {
   return ((await storageGet(["connection"])).connection as Connection | undefined) ?? null;
 }
