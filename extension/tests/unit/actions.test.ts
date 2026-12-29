@@ -12,11 +12,13 @@ vi.mock("../../src/browser.ts", () => ({
   storageRemove: async () => {}, onMenuClick: vi.fn(), setContextMenus: vi.fn(),
 }));
 const send = vi.hoisted(() => vi.fn<(...a: any[]) => any>());
-vi.mock("../../src/api.ts", async (orig) => ({ ...(await orig<typeof import("../../src/api.ts")>()), sendCapture: send }));
+vi.mock("../../src/api.ts", async (orig) => ({ ...(await orig<typeof import("../../src/api.ts")>()), sendCapture: send, checkServerInfo: async () => ({ product: "elestash", api_version: 1, features: [] }) }));
 
+import { ApiError } from "../../src/api.ts";
+import { memoryStore, useStore } from "../../src/queue.ts";
 import { MENU_ITEMS, handleMenuClick, handleShortcut, loadDraft } from "../../src/actions.ts";
 
-const conn = { serverUrl: "https://stash.example.com", token: "cap_x", scopes: ["capture:write"] };
+const conn = { serverUrl: "https://stash.example.com", token: "cap_x", scopes: ["capture:write"], userId: 1, serverInstanceId: "i1" };
 const tab = { id: 7, url: "https://example.com/a", title: "Tab title" };
 const snap = (selection = "") => ({ title: "Snap title", url: tab.url, description: "d", author: "", site_name: "Ex", language: "", canonical_url: "", selection });
 const badge = () => b.setBadge.mock.calls.map((c) => c[0]);
@@ -24,6 +26,7 @@ const sent = () => send.mock.calls[0][3];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useStore(memoryStore());
   for (const k in store) delete store[k];
   store.connection = conn;
   store.prefs = { defaultTags: ["inbox"], contextMenuMode: "immediate" };
@@ -68,11 +71,17 @@ describe("immediate mode", () => {
     expect(badge()).toEqual(["!"]);
     expect(store.lastCapture).toMatchObject({ ok: false });
   });
-  it("flashes ! and records the error on failure", async () => {
-    send.mockRejectedValue(new Error("boom"));
+  it("flashes ! and records the error when the server rejects it for good", async () => {
+    send.mockRejectedValue(new ApiError("validation", "The server rejected that content.", 422));
     await handleMenuClick({ menuItemId: "stash-page", pageUrl: tab.url }, tab);
     expect(badge()).toEqual(["!"]);
-    expect(store.lastCapture).toMatchObject({ ok: false, error: "boom" });
+    expect(store.lastCapture).toMatchObject({ ok: false, error: expect.stringContaining("rejected") });
+  });
+  it("queues the capture and shows the waiting count when the server is unreachable", async () => {
+    send.mockRejectedValue(new ApiError("network", "down"));
+    await handleMenuClick({ menuItemId: "stash-page", pageUrl: tab.url }, tab);
+    expect(badge()).toEqual(["1"]);
+    expect(store.lastCapture).toMatchObject({ ok: true });
   });
   it("fails visibly when not connected", async () => {
     delete store.connection;
@@ -83,7 +92,7 @@ describe("immediate mode", () => {
   it("clears the badge after the flash", async () => {
     vi.useFakeTimers();
     await handleMenuClick({ menuItemId: "stash-page", pageUrl: tab.url }, tab);
-    vi.advanceTimersByTime(2600);
+    await vi.advanceTimersByTimeAsync(2600);
     vi.useRealTimers();
     expect(badge()).toEqual(["✓", ""]);
   });

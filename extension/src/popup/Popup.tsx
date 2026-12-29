@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, describeError, fetchTags, sendCapture, type CaptureResult } from "../api.ts";
-import { activeTab, hasHostPermission, openOptionsPage, openTab, runInTab, sendMessage } from "../browser.ts";
+import { fetchTags, type CaptureResult } from "../api.ts";
+import { activeTab, openOptionsPage, openTab, runInTab, sendMessage } from "../browser.ts";
 import { extractPageSnapshot, type PageSnapshot } from "../capture.ts";
 import { buildPayload, loadDraft, removeDraft, type Draft } from "../actions.ts";
-import { addRecent, getCachedTags, getConnection, getLastCapture, getPrefs, noteTagsUsed, setCachedTags, type Connection, type Tag } from "../storage.ts";
+import type { StashOutcome, QueueItem } from "../queue.ts";
+import { QueueList, useQueue } from "../queueui.tsx";
+import { getCachedTags, getConnection, getLastCapture, getPrefs, setCachedTags, type Connection, type Tag } from "../storage.ts";
 import { isCapturablePageUrl } from "../url.ts";
 import { Mark, isMac, useTheme } from "../ui.tsx";
 import type { Theme } from "../storage.ts";
@@ -13,12 +15,14 @@ type View =
   | { s: "disconnected" }
   | { s: "restricted" }
   | { s: "form" }
-  | { s: "done"; result: CaptureResult }
+  | { s: "done"; result: CaptureResult | null }
+  | { s: "reconnect" }
   | { s: "error"; message: string; reconnect: boolean };
 
 const imageWarning = (w: string[]) =>
   w.includes("image_too_large") ? "it is too large" : w.includes("image_unsupported_format") ? "its format isn't supported" : "the download failed";
 const openSettings = () => void openOptionsPage().then(() => window.close());
+const openReconnect = () => void openTab(`${location.origin}/options.html?reconnect=1`).then(() => window.close());
 
 export function Popup() {
   const [theme, setTheme] = useState<Theme>("system");
@@ -38,6 +42,21 @@ export function Popup() {
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [lastErr, setLastErr] = useState("");
+  const [replaceId, setReplaceId] = useState<string | undefined>();
+  const [queue, queueCall] = useQueue();
+
+  /** Load a failed queued capture into the form; stashing it again uses a fresh idempotency key. */
+  const loadEdit = async (id: string) => {
+    const item = (await sendMessage({ type: "queue-item", id })) as QueueItem | null;
+    if (!item) return setView({ s: "error", message: "That capture is no longer available.", reconnect: false });
+    const p = item.payload, m = p.metadata ?? {};
+    setDraft({ id: item.id, kind: p.type, url: p.url, title: p.title, selection: p.selection, image_url: p.image_url, snap: null, at: Date.now() });
+    setSnap({ title: p.title, url: p.url, description: m.description ?? "", author: m.author ?? "", site_name: m.site_name ?? "", language: m.language ?? "", canonical_url: m.canonical_url ?? "", selection: p.selection ?? "" });
+    setMode(p.type === "selection" ? "selection" : "page");
+    setTitle(p.title); setUrl(p.url); setNote(p.note); setTags(p.tags); setLocalOnly(p.local_only); setSkipPreview(p.fetch_preview === false);
+    setReplaceId(item.id);
+    setView({ s: "form" });
+  };
 
   useEffect(() => {
     void (async () => {
@@ -56,6 +75,10 @@ export function Popup() {
           })
           .catch(() => {}); // suggestions are optional
       }
+      const qs = await sendMessage({ type: "queue-state" }).catch(() => null);
+      if (qs?.authPaused) return setView({ s: "reconnect" });
+      const editId = new URLSearchParams(location.search).get("edit");
+      if (editId) return loadEdit(editId);
       const draftId = new URLSearchParams(location.search).get("draft");
       if (draftId) {
         const d = await loadDraft(draftId);
@@ -86,21 +109,20 @@ export function Popup() {
     if (!conn || busy) return;
     setBusy(true);
     try {
-      if (!(await hasHostPermission(conn.serverUrl))) {
-        return setView({ s: "error", message: "Elestash no longer has permission to reach your server. Reconnect to grant it again.", reconnect: true });
-      }
       const useSel = mode === "selection" && !!snap?.selection;
       const kind = draft && (draft.kind === "link" || draft.kind === "image") ? draft.kind : useSel ? "selection" : "page";
       const payload = buildPayload({ kind, url, title, selection: snap?.selection, image_url: draft?.image_url, snap: draft?.kind === "link" ? null : snap },
         { note, tags, localOnly, skipPreview });
-      const result = await sendCapture(conn.serverUrl, conn.token, crypto.randomUUID(), payload);
-      await Promise.all([noteTagsUsed(tags), addRecent({ title: payload.title || url, url, itemId: result.item_id, at: new Date().toISOString() })]);
-      if (draft) void removeDraft(draft.id);
-      void sendMessage({ type: "badge", text: "✓", color: "#596852", clearAfterMs: 3000 });
-      setView({ s: "done", result });
-    } catch (e) {
-      const reconnect = e instanceof ApiError && (e.kind === "unauthorized" || e.kind === "forbidden");
-      setView({ s: "error", message: describeError(e), reconnect });
+      const o = (await sendMessage({ type: "stash", payload, title: payload.title || url, replaceId })) as StashOutcome | { error: string };
+      if ("error" in o) return setView({ s: "error", message: "Something went wrong.", reconnect: false });
+      if (draft && !replaceId) void removeDraft(draft.id);
+      if (o.status === "sent") setView({ s: "done", result: o.result });
+      else if (o.status === "queued") setView({ s: "done", result: null });
+      else if (o.status === "paused") setView({ s: "reconnect" });
+      else setView({ s: "error", message: o.message, reconnect: o.status === "failed" && !!o.reconnect });
+      void queueCall({ type: "queue-state" });
+    } catch {
+      setView({ s: "error", message: "Something went wrong.", reconnect: false });
     } finally {
       setBusy(false);
     }
@@ -175,6 +197,7 @@ export function Popup() {
           <button className="btn pri full" disabled={busy || !url} onClick={() => void stash()}>
             Stash <span className="kbd">{isMac() ? "⌘" : "Ctrl"}+Enter</span>
           </button>
+          <QueueList state={queue} call={queueCall} onEdit={(id) => void loadEdit(id)} />
           {!snap && !draft && tabInfo.url && <span className="hint">Page details unavailable here. Stashing the address only.</span>}
         </div>
       )}
@@ -184,12 +207,25 @@ export function Popup() {
           <div className="circ" aria-hidden>✓</div>
           <h3 role="status">Stashed to Elestash</h3>
           <div className="sub">{title || url}</div>
-          {view.result.warnings?.some((w) => w.startsWith("image_")) && (
+          {!view.result && <p role="note">Stashed on this device. Elestash will send it when your server is available.</p>}
+          {view.result?.warnings?.some((w) => w.startsWith("image_")) && (
             <p role="note">The image couldn't be saved ({imageWarning(view.result.warnings)}), so it was stashed as a link tagged <b>needs-media</b>.</p>
           )}
           <div className="acts">
-            <button className="btn pri" autoFocus onClick={() => void openTab(`${conn.serverUrl}/?open=${view.result.item_id}`).then(() => window.close())}>Open in Elestash</button>
-            <button className="btn" onClick={() => window.close()}>Done</button>
+            {view.result && <button className="btn pri" autoFocus onClick={() => void openTab(`${conn.serverUrl}/?open=${view.result!.item_id}`).then(() => window.close())}>Open in Elestash</button>}
+            <button className={view.result ? "btn" : "btn pri"} onClick={() => window.close()}>Done</button>
+          </div>
+        </div>
+      )}
+
+      {view.s === "reconnect" && (
+        <div className="res">
+          <div className="circ bad" aria-hidden>!</div>
+          <h3>Reconnect to Elestash</h3>
+          <p role="alert">Your connection expired or was revoked. Captures waiting on this device are kept for the same server and account, and will send once you reconnect.</p>
+          <div className="acts">
+            <button className="btn pri" autoFocus onClick={openReconnect}>Reconnect</button>
+            <button className="btn" onClick={() => window.close()}>Not now</button>
           </div>
         </div>
       )}
@@ -201,10 +237,11 @@ export function Popup() {
           <p role="alert">{view.message}</p>
           <div className="acts">
             {view.reconnect
-              ? <button className="btn pri" autoFocus onClick={openSettings}>Reconnect</button>
+              ? <button className="btn pri" autoFocus onClick={openReconnect}>Reconnect</button>
               : <button className="btn pri" autoFocus onClick={() => setView({ s: "form" })}>Try again</button>}
             <button className="btn" onClick={() => window.close()}>Close</button>
           </div>
+          <QueueList state={queue} call={queueCall} onEdit={(id) => void loadEdit(id)} />
         </div>
       )}
     </div>

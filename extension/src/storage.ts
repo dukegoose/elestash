@@ -56,4 +56,4 @@ export async function addRecent(s: RecentSave): Promise<void> {
 }
 
 /** Forget everything tied to the server (preferences stay). */
-export const clearConnectionData = () => storageRemove(["connection", "tags", "frequentTags", "recent"]);
+export const clearConnectionData = () => storageRemove(["connection", "tags", "frequentTags", "recent", "queueMeta"]);

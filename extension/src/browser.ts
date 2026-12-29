@@ -73,7 +73,16 @@ export const openTab = (url: string): Promise<unknown> => ext.tabs.create({ url 
 export const openOptionsPage = (): Promise<void> => ext.runtime.openOptionsPage();
 export const extensionId = (): string => ext.runtime.id;
 export const sendMessage = (msg: unknown): Promise<any> => ext.runtime.sendMessage(msg);
-export const onMessage = (fn: (msg: any, sender: any) => void): void => ext.runtime.onMessage.addListener(fn);
+/** A returned Promise is sent back as the reply. */
+export const onMessage = (fn: (msg: any, sender: any) => unknown): void =>
+  ext.runtime.onMessage.addListener((msg: any, sender: any, reply: (r: unknown) => void) => {
+    const r = fn(msg, sender);
+    if (!(r instanceof Promise)) return false;
+    r.then(reply, (e) => reply({ error: String(e?.message ?? e) }));
+    return true;
+  });
+export const createAlarm = (name: string, periodInMinutes: number): void => void ext.alarms.create(name, { periodInMinutes });
+export const onAlarm = (fn: (name: string) => void): void => ext.alarms.onAlarm.addListener((a: { name: string }) => fn(a.name));
 export const onInstalled = (fn: (d: { reason: string }) => void): void => ext.runtime.onInstalled.addListener(fn);
 export const onStartup = (fn: () => void): void => ext.runtime.onStartup.addListener(fn);
 export const onCommand = (fn: (name: string, tab?: { id?: number; url?: string; title?: string }) => void): void => ext.commands.onCommand.addListener(fn);

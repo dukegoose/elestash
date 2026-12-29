@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { ApiError, checkServerInfo, describeError, disconnectServer, fetchTags, pairWithCode, verifyConnection } from "../api.ts";
-import { removeHostPermission, requestHostPermission } from "../browser.ts";
-import { clearConnectionData, getConnection, getPrefs, setCachedTags, setConnection, setPrefs, DEFAULT_PREFS, type Connection, type Prefs } from "../storage.ts";
+import { ApiError, checkServerInfo, describeError, fetchTags, pairWithCode, verifyConnection } from "../api.ts";
+import { openTab, removeHostPermission, requestHostPermission, sendMessage } from "../browser.ts";
+import type { DisconnectOutcome } from "../queue.ts";
+import { QueueList, useQueue } from "../queueui.tsx";
+import { getConnection, getPrefs, setCachedTags, setConnection, setPrefs, DEFAULT_PREFS, type Connection, type Prefs } from "../storage.ts";
 import { isLanHttp, parseServerUrl } from "../url.ts";
 import { Mark, useTheme } from "../ui.tsx";
 
@@ -9,6 +11,7 @@ export function Options() {
   const [conn, setConn] = useState<Connection | null | undefined>(undefined);
   const [prefs, setPrefsState] = useState<Prefs>(DEFAULT_PREFS);
   const [notice, setNotice] = useState("");
+  const [reconnect, setReconnect] = useState(() => new URLSearchParams(location.search).has("reconnect"));
   useTheme(prefs.theme);
 
   useEffect(() => {
@@ -20,9 +23,14 @@ export function Options() {
     <main className="setup">
       <div className="brand"><Mark /><span>Save to Elestash</span></div>
       <div className="scard"><div className="in">
-        {conn === undefined ? null : conn ? (
+        {conn === undefined ? null : conn && reconnect ? (
+          <>
+            <Connect fixed={conn} notice="Your connection expired or was revoked. Reconnect to the same server and account; captures waiting on this device are kept." onConnected={(c) => { setConn(c); setReconnect(false); }} />
+            <button className="btn full" onClick={() => setReconnect(false)}>Not now</button>
+          </>
+        ) : conn ? (
           <Connected conn={conn} prefs={prefs} savePrefs={savePrefs}
-            onDisconnect={(msg) => { setConn(null); setNotice(msg); }} />
+            onDisconnect={(msg) => { setConn(null); setNotice(msg); }} onReconnect={() => setReconnect(true)} />
         ) : (
           <Connect notice={notice} onConnected={setConn} />
         )}
@@ -31,8 +39,8 @@ export function Options() {
   );
 }
 
-function Connect({ notice, onConnected }: { notice: string; onConnected: (c: Connection) => void }) {
-  const [server, setServer] = useState("");
+function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: (c: Connection) => void; fixed?: Connection }) {
+  const [server, setServer] = useState(fixed?.serverUrl ?? "");
   const [code, setCode] = useState("");
   const [token, setToken] = useState("");
   const [ack, setAck] = useState(false);
@@ -64,13 +72,16 @@ function Connect({ notice, onConnected }: { notice: string; onConnected: (c: Con
           const v = await verifyConnection(url, t);
           c = { serverUrl: url, token: t, username: v.username, userId: v.user_id, scopes: v.scopes, expiresAt: v.expires_at, serverInstanceId: v.server_instance_id, httpWarningAccepted: needsAck, connectedAt: new Date().toISOString() };
         }
+        // Reconnecting must be the same server and account, or the queued captures would be sent to the wrong place.
+        if (fixed && (c.serverUrl !== fixed.serverUrl || c.userId !== fixed.userId)) throw new Error("That is a different server or account. Disconnect first to switch.");
         await setConnection(c);
+        await sendMessage({ type: "reconnected" }).catch(() => {}); // clears the auth pause and flushes the queue
         if (c.scopes.some((s) => s === "tags:read" || s === "read")) {
           await fetchTags(url, c.token).then(setCachedTags).catch(() => {});
         }
         onConnected(c);
       } catch (e) {
-        await removeHostPermission(url);
+        if (!fixed) await removeHostPermission(url);
         throw e;
       }
     } catch (e) {
@@ -94,7 +105,7 @@ function Connect({ notice, onConnected }: { notice: string; onConnected: (c: Con
       <div className="sf">
         <label htmlFor="server">Server URL</label>
         <input id="server" className="sinp" value={server} placeholder="https://stash.example.com" autoComplete="off" spellCheck={false}
-          onChange={(e) => setServer(e.target.value)} />
+          readOnly={!!fixed} onChange={(e) => setServer(e.target.value)} />
       </div>
       {needsAck && (
         <div className="banner warn">
@@ -129,21 +140,18 @@ function Connect({ notice, onConnected }: { notice: string; onConnected: (c: Con
   );
 }
 
-function Connected({ conn, prefs, savePrefs, onDisconnect }: { conn: Connection; prefs: Prefs; savePrefs: (p: Prefs) => void; onDisconnect: (msg: string) => void }) {
+function Connected({ conn, prefs, savePrefs, onDisconnect, onReconnect }: { conn: Connection; prefs: Prefs; savePrefs: (p: Prefs) => void; onDisconnect: (msg: string) => void; onReconnect: () => void }) {
   const [tagText, setTagText] = useState(prefs.defaultTags.join(", "));
   const [busy, setBusy] = useState(false);
   const https = conn.serverUrl.startsWith("https:");
-  const disconnect = async () => {
+  const [guard, setGuard] = useState<{ waiting: number; failed: number } | null>(null);
+  const [queue, queueCall] = useQueue();
+  const disconnect = async (force: boolean) => {
     setBusy(true);
-    let msg = "";
-    try {
-      await disconnectServer(conn.serverUrl, conn.token);
-    } catch {
-      msg = "Your server couldn't be reached, so the token was not revoked there. Revoke it in Elestash Settings.";
-    }
-    await clearConnectionData();
-    await removeHostPermission(conn.serverUrl);
-    onDisconnect(msg);
+    const o = (await sendMessage({ type: "disconnect", force })) as DisconnectOutcome;
+    setBusy(false);
+    if (o.status === "guard") return setGuard(o);
+    onDisconnect(o.warning);
   };
   return (
     <>
@@ -180,7 +188,20 @@ function Connected({ conn, prefs, savePrefs, onDisconnect }: { conn: Connection;
           ))}
         </div>
       </div>
-      <button className="btn dgr full" disabled={busy} onClick={() => void disconnect()}>Disconnect</button>
+      {queue.authPaused && <div className="banner warn" role="alert">This connection expired or was revoked. <button className="btn pri" onClick={onReconnect}>Reconnect</button></div>}
+      <QueueList state={queue} call={queueCall} onEdit={(id) => void openTab(`${location.origin}/popup.html?edit=${id}`)} />
+      {guard ? (
+        <div className="banner warn" role="alertdialog" aria-label="Queued captures">
+          <strong>{guard.waiting + guard.failed} capture{guard.waiting + guard.failed === 1 ? " is" : "s are"} still on this device.</strong> Disconnecting would lose {guard.waiting + guard.failed === 1 ? "it" : "them"}.
+          <div className="acts">
+            <button className="btn pri" disabled={busy} onClick={() => void queueCall({ type: "queue-flush", force: true }).then(() => disconnect(false))}>Retry queue now</button>
+            <button className="btn dgr" disabled={busy} onClick={() => void disconnect(true)}>Delete queued items and disconnect</button>
+            <button className="btn" onClick={() => setGuard(null)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button className="btn dgr full" disabled={busy} onClick={() => void disconnect(false)}>Disconnect</button>
+      )}
     </>
   );
 }

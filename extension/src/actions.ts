@@ -1,11 +1,12 @@
 // Context-menu and keyboard-shortcut capture logic. Kept free of chrome.* calls (see browser.ts) so tests can drive it directly.
-import { ApiError, describeError, sendCapture, type CapturePayload, type CaptureResult } from "./api.ts";
+import type { CapturePayload } from "./api.ts";
 import {
   hasHostPermission, onMenuClick, openPopupWindow, runInTab, setBadge, setContextMenus, storageGet, storageSet,
   type MenuClick, type MenuTab,
 } from "./browser.ts";
 import { extractPageSnapshot, type PageSnapshot } from "./capture.ts";
-import { addRecent, getConnection, getPrefs, noteTagsUsed, setLastCapture } from "./storage.ts";
+import { queue, type StashOutcome } from "./queue.ts";
+import { getConnection, getPrefs, setLastCapture } from "./storage.ts";
 import { isCapturablePageUrl } from "./url.ts";
 
 export type Kind = "page" | "selection" | "link" | "image";
@@ -49,7 +50,8 @@ export function buildPayload(d: Pick<Draft, "kind" | "url" | "title" | "selectio
 
 export function flash(ok: boolean): void {
   void setBadge(ok ? "✓" : "!", ok ? GREEN : RED);
-  setTimeout(() => void setBadge(""), FLASH_MS); // a sleeping worker may drop this; the next capture resets the badge
+  // Restore the queue badge afterwards. A sleeping worker may drop this timer; the 1-minute queue alarm re-syncs it.
+  setTimeout(() => void queue.syncBadge(), FLASH_MS);
 }
 
 async function fail(title: string, error: string): Promise<void> {
@@ -57,27 +59,33 @@ async function fail(title: string, error: string): Promise<void> {
   flash(false);
 }
 
-/** Send now, with default tags. Never throws: failures show as a red badge and are stored for the popup. */
-export async function stashNow(d: Draft): Promise<CaptureResult | null> {
+/** Queue first, then send. Never throws. Badge/last-capture bookkeeping is shared by popup, menu and shortcut. */
+export async function stashPayload(payload: CapturePayload, title: string, replaceId?: string): Promise<StashOutcome> {
   try {
-    const [conn, prefs] = await Promise.all([getConnection(), getPrefs()]);
-    const bail = async (m: string) => { await fail(d.title, m); return null; };
-    if (!conn) return bail("Not connected. Open Save to Elestash settings to connect.");
-    if (!(await hasHostPermission(conn.serverUrl))) return bail("Elestash no longer has permission to reach your server. Reconnect to grant it again.");
-    const payload = buildPayload(d, { tags: prefs.defaultTags });
-    const result = await sendCapture(conn.serverUrl, conn.token, crypto.randomUUID(), payload);
-    await Promise.all([
-      noteTagsUsed(prefs.defaultTags),
-      addRecent({ title: payload.title || d.url, url: d.url, itemId: result.item_id, at: new Date().toISOString() }),
-      setLastCapture({ ok: true, at: new Date().toISOString(), title: payload.title || d.url }),
-    ]);
-    flash(true);
-    return result;
-  } catch (e) {
-    const msg = e instanceof ApiError || e instanceof Error ? describeError(e) : "Something went wrong.";
-    await fail(d.title, msg);
-    return null;
+    const conn = await getConnection();
+    if (!conn) return { status: "failed", message: "Not connected. Open Save to Elestash settings to connect." };
+    if (!(await hasHostPermission(conn.serverUrl))) {
+      return { status: "failed", reconnect: true, message: "Elestash no longer has permission to reach your server. Reconnect to grant it again." };
+    }
+    const o = await queue.stash(payload, title, replaceId);
+    const at = new Date().toISOString(), t = title || payload.url;
+    if (o.status === "sent") flash(true);
+    else if (o.status === "queued") { await setLastCapture({ ok: true, at, title: t }); await queue.syncBadge(); }
+    else if (o.status === "paused") await fail(t, "Your connection needs to be renewed. The capture is kept on this device; reconnect in Save to Elestash settings.");
+    else await fail(t, o.message);
+    return o;
+  } catch {
+    return { status: "failed", message: "Something went wrong." };
   }
+}
+
+/** Send now, with default tags. Failures show as a red badge and are stored for the popup; offline captures wait in the queue. */
+export async function stashNow(d: Draft): Promise<StashOutcome> {
+  const [conn, prefs] = await Promise.all([getConnection(), getPrefs()]);
+  const o = await stashPayload(buildPayload(d, { tags: prefs.defaultTags }), d.title, undefined);
+  if (!conn && o.status === "failed") await fail(d.title, o.message);
+  else if (o.status === "failed" && o.reconnect) await fail(d.title, o.message);
+  return o;
 }
 
 /** Keep a few drafts for annotate windows; old ones are dropped. */

@@ -63,7 +63,7 @@ async function request<T>(serverUrl: string, path: string, o: Opts = {}): Promis
     throw new ApiError("network", MESSAGES.network);
   }
   const s = res.status;
-  const err = (k: ErrorKind) => new ApiError(k, MESSAGES[k], s, k === "rate_limited" ? Number(res.headers.get("Retry-After")) || undefined : undefined);
+  const err = (k: ErrorKind) => new ApiError(k, MESSAGES[k], s, s === 429 || s === 503 ? Number(res.headers.get("Retry-After")) || undefined : undefined);
 
   if (res.type === "opaqueredirect" || (s >= 300 && s < 400)) throw err("redirect");
   if (s === 404) throw err("old_server");
@@ -72,6 +72,7 @@ async function request<T>(serverUrl: string, path: string, o: Opts = {}): Promis
   if (s === 403) throw err("forbidden");
   if (s === 409) throw err("conflict");
   if (s === 413) throw err("too_large");
+  if (s === 415) throw err("validation");
   if (s === 422) throw err("validation");
   if (s === 429) throw err("rate_limited");
   if (s >= 500 || !res.ok) throw err("server");

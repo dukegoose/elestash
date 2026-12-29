@@ -107,3 +107,9 @@ details.alt .body { display:flex; flex-direction:column; gap:12px; }
 .radio { display:flex; flex-direction:column; gap:8px; }
 .radio label { display:flex; gap:8px; align-items:center; font-size:13.5px; cursor:pointer; }
 .radio input { accent-color:var(--accent); }
+.qlist { border:1px solid var(--line, #d8d8d0); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; font-size:13px; }
+.qlist .qhd { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.qlist ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; max-height:220px; overflow:auto; }
+.qlist .qt { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qlist .acts { margin-top:4px; }
+.qlist .btn { min-height:30px; padding:0 10px; font-size:12.5px; }
