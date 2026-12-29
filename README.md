@@ -9,27 +9,78 @@
 
 Elestash is a self-hosted, local-first app for saving and searching notes, checklists, links, photos, voice, video, PDFs, email and chat messages in one library you can search by keyword **and by meaning**. Search, embeddings and transcription run on your own server; AI question answering is optional and off by default. One instance can serve a household or small team, with a private library for each person.
 
+**Current version:** `0.1.0` (pre-release; no stable release yet) · **Browser extension:** `0.9.0` · [What's new](#changelog) · [All features](#features)
+
 ## Features
 
-- **Capture** from the web app (a PWA), an iOS Shortcut, email, Telegram, Slack or the HTTP API. Capture returns immediately; transcription, link previews, PDF text and embeddings run in a background queue.
-- **Auto-tags**: source (`#web #shortcut #email #telegram #slack`), type (`#note #link #checklist #image #voice #video #file`), domain (`#youtube #tiktok #instagram`), plus your own `#hashtags`. Lines starting with `- ` become a checklist.
-- **Hybrid search**: SQLite FTS5 plus local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. Date phrases work inside queries (`today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`), and there is a custom date range filter.
-- **Media**: faster-whisper transcription, yt-dlp video links (captions first, then audio → whisper; falls back to the URL plus `#needs-media`), PDF and text extraction, readable article archiving.
-- **Reminders**: "tomorrow at 3pm", "in 2 hours", "next monday", including repeats (daily, weekdays, weekly on chosen days, or monthly). Times are computed in your timezone. A reminder with a day but no time uses your default time and is confirmed, and you can reply with a time to change it. Delivery tries your chosen channels in order (Telegram, Slack, email, Web Push, in-app), and in-app is the last fallback. In chat or email you can send `list reminders`, `cancel 3` or `move 3 to tomorrow 5pm`. Email commands run only for senders that pass the trusted mail-server check. An optional morning digest lists today's reminders and what you stashed yesterday.
-- **Tags**: nest tags by writing `#project/web` (up to 5 levels); filtering by a parent includes its subtags, and renaming a parent renames its subtags. Hide tags you rarely use; hidden tags still apply to items, filters and search. Filter by several tags at once with **Any** or **All**.
-- **Pages**: folders where one item can sit on several pages. Add `page:Reading` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
+### Capture
+- **Web app**: type notes and links, paste images, or attach up to 10 files at a time. Drop files anywhere in the app to save them. The default upload limit is 100 MB per file; see [Configuration](#configuration).
+- **Supported content**: notes, checklists, links, images (JPEG, PNG, GIF, WebP, HEIC, HEIF), audio (MP3, M4A, WAV, OGG, Opus, AAC, FLAC), video (MP4, MOV, MKV, M4V, WebM), PDFs, and TXT, Markdown, CSV and JSON files.
+- **Voice notes**: record a voice memo in the capture box (HTTPS or localhost required).
+- **Options while saving**: use checklist mode, set a reminder at the same time, or mark an item **Local only**.
+- **Installable web app**: install Elestash as a progressive web app on desktop or mobile. Supported devices can share text and links to Elestash to prefill a new capture. The layout adapts to phones and supports pull to refresh.
+- **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
+- **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
+- **iOS Shortcut and HTTP API**: save from the iPhone share sheet ([iOS Shortcut guide](docs/IOS_SHORTCUT.md)) or use the `POST /api/v1/capture` API (JSON or multipart). Interactive API docs are optional.
+- **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
+
+### Browser extension
+- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. To install it yourself, follow the [manual installation guide](extension/README.md#install-a-build-manually).
+- **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
+- **Default tags**: add default tags to every capture, see recent saves, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
+- **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
+- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
+
+### Search and content processing
+- **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.
+- **Filters**: filter by type, source, pinned items, archive, trash, pages, untagged items, or a custom date range. Put date phrases in queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
+- **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
+- **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
+- **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
+- **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
+- **Ask your library** (optional, off by default): ask questions in plain language and get answers with source items, using any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked **Local only** are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
+
+### Tags, pages and checklists
+- **Auto-tags**: by source (`#web #browser #shortcut #email #telegram #slack #api`), type (`#note #link #checklist #image #voice #video #file`) and domain (`#youtube #tiktok #instagram`), plus your own `#hashtags`.
+- **Nested tags**: write `#project/web` (up to 5 levels). Filtering by a parent includes its subtags, and renaming a parent renames its subtags. Create, rename, recolor and delete tags.
+- **Hidden tags and tag filters**: hide tags you rarely use; hidden tags still apply to items, filters and search. Filter by several tags at once with **Any** or **All**.
+- **Automatic filing and suggestions**: a tag's name and trigger keywords file matching new items automatically. Local embeddings also suggest tags, pages and reminders, which you can accept or ignore.
+- **Pages**: folders where one item can sit on several pages. Add `page:Reading` or `page:"Two words"` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
+- **Checklists**: lines starting with `- ` become a checklist. Check, edit, add and remove rows, and add one level of sub-items. Checked rows fold into Done. Convert between notes and checklists.
+- **Related items**: link your own items together, open a related item from either side, or unlink them.
+
+### Manage, view and customize
+- **Edit and organize**: edit titles, content and tags; pin items, mark them done, archive them, or move them to trash.
 - **Bulk cleanup**: **Select** items, then tag, archive, trash, link or move them to a page. Tag, archive and trash actions offer **Undo**.
-- **Related items**: link your own items together and open a related item from either side.
-- **Order and colors**: reorder cards by hand in List or Flex view, and give a card, its text or its border a color.
-- **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). The choice is remembered on each device.
-- **Lists**: checklist items can have one level of sub-items. From chat, `#createlist Groceries` makes a list and "add eggs to my grocery list" adds to it. Right after a stash, a follow-up message with only a `#tag`, `page:Name` or color updates that item.
-- **Suggestions**: tags can have trigger keywords, and new stashes that mention a tag name or keyword get that tag automatically. Elestash can also suggest tags and pages from similar items, using local embeddings only.
+- **Trash**: deleted items stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
+- **Order and colors**: reorder cards by hand in List or Flex view, sort newest or oldest, and give a card, its text or its border a color.
+- **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). Choose normal or compact cards. The view is remembered on each device.
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
+- **Keyboard shortcuts**: **N** starts a new capture, **Ctrl+K** or **Cmd+K** opens search, and **Ctrl+Enter** or **Cmd+Enter** stashes what you wrote.
 - **Print / PDF**: print the items matching the current filters as a Letter page, 4×6 index cards or an 80 mm receipt roll, or save them as a PDF from the browser print dialog.
 - **Help and tour**: a Help page in the sidebar, and a welcome tour on the first visit that can be replayed from Settings or Help.
-- **Trash**: deleted items stay for 30 days, then are purged with their files.
-- **Ask your library** (optional): any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked *Local only* are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
-- **Multiple users** with private libraries and an administrator who manages accounts.
+
+### Reminders and chat commands
+- **Natural-language reminders**: "tomorrow at 3pm", "in 2 hours", "next monday". Times are computed in your timezone. A reminder with a day but no time uses your default time and is confirmed, and you can reply with a time to change it.
+- **Repeating reminders**: daily, weekdays, weekly on chosen days, or monthly.
+- **Reminder management**: view upcoming and past reminders, attach reminders to items or create standalone ones, and complete, dismiss or delete them.
+- **Delivery**: tries your chosen channels in order (Telegram, Slack, email, Web Push, in-app), and in-app is the last fallback. Web Push lock-screen alerts do not show the reminder's details.
+- **Morning digest** (optional): at an hour you choose, lists today's reminders and what you stashed yesterday.
+- **Chat and email commands**: create a reminder with "remind me to call Sam tomorrow", and send `list reminders`, `cancel 3` or `move 3 to tomorrow 5pm`. Email reminder commands run only for senders that pass the trusted mail-server check.
+- **Lists and quick edits from chat**: `#createlist Groceries` makes a list and "add eggs to my grocery list" adds to it. Within 10 minutes after a stash, a follow-up message with only a `#tag`, `page:Name` or color updates that item.
+
+### Users and privacy
+- **Multiple users**: one instance serves a household or small team, and each person has a private library that nobody else, including the administrator, can read. There is no public sign-up.
+- **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
+- **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
+- **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
+- **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
+
+### Self-hosting
+- **Docker**: use the prebuilt image with a copy-paste [Compose file](docker-compose.install.yml), [build from source](#quick-start-docker-compose-from-source), or deploy on [Portainer or unRaid](docs/PORTAINER.md).
+- **Single data folder**: the SQLite database, uploads, models and secret key live in one folder for [backup and restore](#backups).
+- **Upgrades and monitoring**: database upgrades run automatically at startup, with backups before some migrations. The container runs as a non-root user and has a health check.
+- **Network**: supports HTTPS reverse proxies and tunnels, configurable trusted proxies for login rate limiting, and a custom host port.
 
 ## Screenshots
 
@@ -200,6 +251,8 @@ All connectors are off by default and are configured by the administrator in Set
 - **Slack**: Socket Mode (no public URL). Create the app from [docs/slack-app-manifest.yaml](docs/slack-app-manifest.yaml), then paste the bot token (`xoxb-…`) and app-level token (`xapp-…`) in Settings → Slack App. People DM the app or use the **Stash in Elestash** message shortcut. Files are downloaded only from `https://files.slack.com`, never through redirects, and are subject to the same type and size checks as uploads. Bot messages, edits and deletions are ignored.
 - **iOS Shortcut**: save from the share sheet through the HTTP API with a personal API token. See [docs/IOS_SHORTCUT.md](docs/IOS_SHORTCUT.md).
 
+The browser extension needs no administrator setup: each person connects their own browser from **Settings → Browser extension**. See [docs/BROWSER_EXTENSION.md](docs/BROWSER_EXTENSION.md).
+
 The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing.
 
 ## Security
@@ -230,7 +283,33 @@ ELESTASH_DATA_DIR=./data uv run python -m backend.main   # http://localhost:2724
 
 Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embedder and transcriber, so they need no model downloads. CI runs the tests and the frontend build on every pull request and publishes the image only from `main`, version tags and manual runs.
 
-Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
+Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
+
+## Changelog
+
+### Unreleased
+
+**Browser extension**
+- Added the **Save to Elestash** browser extension for Chrome, Edge, Brave and Firefox: stash pages, selected text, links and images from the toolbar, by right-click, or with a keyboard shortcut.
+- Added an offline queue for the extension that retries automatically without creating duplicates.
+- Connect browsers with a one-time pairing code or a limited API token, and view or disconnect them in **Settings → Browser extension**.
+- Added extension tests to CI and documented installation, use and privacy.
+
+**Web app**
+- Removed the square focus outline from the new-note text box.
+
+**Organization, views, reminders and branding**
+- Added nested and hidden tags, filtering by several tags, pages, bulk actions with undo, and links between related items.
+- Added List, Board, Calendar and Flex views, manual reordering, card colors, extra themes, font choices and printing.
+- Added checklist sub-items, chat commands, automatic filing by keyword, and local suggestions.
+- Added repeating reminders, delivery fallback across Telegram, Slack, email, Web Push and in-app, reminder commands, and an optional morning digest.
+- Added the Elestash logo, icons and color palette, and a copy-paste Compose file for Docker and Portainer.
+
+**Earlier changes**
+- Relicensed Elestash under Apache-2.0 and added public documentation.
+- Added multiple users with private libraries, Slack capture, custom date range search, trusted proxy settings and optional API docs.
+
+See the [full changelog](CHANGELOG.md) for all changes.
 
 ## Contributing
 

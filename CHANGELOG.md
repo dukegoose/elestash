@@ -1,8 +1,18 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.1.0` (see `pyproject.toml`); no releases have been tagged yet, so entries are grouped by change rather than by version.
+All notable changes to Elestash are listed here, newest first. The project version is `0.1.0` (see `pyproject.toml`). There is no stable GitHub release yet; the only tag is the development tag `v0.3.0-dev`, so entries are grouped by change rather than by version. The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+### Removed the focus outline from the capture box
+- Removed the square outline that appeared around the new-note text box when it had focus.
+
+### Added the Save to Elestash browser extension
+- New browser extension (version `0.9.0`) for Chrome, Edge, Brave and Firefox: stash the current page, selected text, links or images from the toolbar, the right-click menu, or **Alt+Shift+E**.
+- Add notes and tags, set default tags, mark captures **Local only** or skip link previews, and open saved items in Elestash. Saved images are downloaded by the server.
+- Connect with a one-time pairing code or a limited API token (`capture:write`, optionally `tags:read`). Paired tokens expire after 365 days. Manage and disconnect browsers in **Settings → Browser extension**.
+- An offline queue stores captures on the device and retries automatically without creating duplicates.
+- Added extension unit and end-to-end tests to CI, an extension packaging workflow, a [user guide](docs/BROWSER_EXTENSION.md) and a [privacy policy](docs/PRIVACY.md). The database upgrade to schema version 11 keeps existing data.
 
 ### Added phase 3 organization, views, reminders and branding
 - Nested tags (up to 5 levels), hidden tags, and filtering by several tags with Any or All.
