@@ -1,0 +1,250 @@
+import re
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from .. import security, search
+from ..db import extract_hashtags
+from ..deps import Principal, get_state, require
+from ..service import AppState, capture_item, parse_checklist, sync_auto_tags
+
+router = APIRouter(prefix="/api/v1", tags=["items"])
+INLINE = ("image/", "audio/", "video/", "application/pdf", "text/plain")
+
+
+def user_tz(state) -> str:
+    return (state.repo.kv_get("user:prefs", {}) or {}).get("timezone", "UTC")
+
+
+def _item_or_404(state, iid):
+    it = state.repo.get_item(iid)
+    if not it:
+        raise HTTPException(404, "item not found")
+    return it
+
+
+def _reembed(state, iid, sync):
+    if sync:
+        from ..worker import process_item
+        process_item(state, iid, embed_only=True)
+    elif state.worker:
+        state.worker.submit(iid, embed_only=True)
+
+
+# ---------- capture ----------
+async def _parse_capture(request: Request, state: AppState) -> dict:
+    limit = (state.settings.max_upload_mb + 5) * 1024 * 1024
+    if int(request.headers.get("content-length") or 0) > limit:
+        raise HTTPException(413, "request too large")
+    ct = request.headers.get("content-type", "")
+    if ct.startswith("multipart/form-data") or ct.startswith("application/x-www-form-urlencoded"):
+        form = await request.form()
+        files = [(f.filename or "file", f.content_type, f.file) for k in ("file", "files") for f in form.getlist(k)
+                 if hasattr(f, "filename")]
+        tags = [t for raw in form.getlist("tags") for t in re.split(r"[,\s]+", str(raw)) if t]
+        return dict(text=str(form.get("text") or ""), url=form.get("url") or None, title=form.get("title") or None, tags=tags,
+                    source=str(form.get("source") or "web"), local_only=str(form.get("local_only", "")).lower() in ("1", "true", "yes"),
+                    kind=form.get("kind") or None, files=files)
+    try:
+        j = await request.json()
+        assert isinstance(j, dict)
+    except Exception:
+        raise HTTPException(400, "expected a JSON object or multipart form")
+    tags = j.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t for t in re.split(r"[,\s]+", tags) if t]
+    return dict(text=str(j.get("text") or ""), url=j.get("url"), title=j.get("title"), tags=tags, source=str(j.get("source") or "web"),
+                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[])
+
+
+async def _capture(request: Request, sync: bool, state: AppState):
+    args = await _parse_capture(request, state)
+    try:
+        return await run_in_threadpool(lambda: capture_item(state, sync=sync, **args))
+    except security.UploadError as e:
+        raise HTTPException(e.status, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.post("/capture", status_code=201)
+async def capture(request: Request, sync: bool = False, p: Principal = Depends(require("capture:write")),
+                  state: AppState = Depends(get_state)):
+    return await _capture(request, sync, state)
+
+
+@router.post("/items", status_code=201)
+async def create_item(request: Request, sync: bool = False, p: Principal = Depends(require("admin")),
+                      state: AppState = Depends(get_state)):
+    return await _capture(request, sync, state)
+
+
+# ---------- list / search ----------
+@router.get("/items")
+def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
+               archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
+               date: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    q, phrase = search.extract_date_phrase(q)
+    phrase = date or phrase
+    f = dict(tag=tag.lower().lstrip("#") if tag else None, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
+             trash=trash, kind=kind, source=source)
+    if phrase:
+        rng = search.date_range(phrase, tz=user_tz(state))
+        if not rng:
+            raise HTTPException(422, f"unknown date phrase '{phrase}'")
+        f["start"], f["end"] = rng
+    if q.strip():
+        ids = search.hybrid_search(state.repo, state.embedder, q, f, limit, offset)
+        return {"items": state.repo.items_by_ids(ids)}
+    return {"items": state.repo.list_items(f, limit, offset)}
+
+
+@router.get("/items/{iid}")
+def get_item(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    return _item_or_404(state, iid)
+
+
+class ItemPatch(BaseModel):
+    title: str | None = Field(None, max_length=500)
+    body: str | None = None
+    pinned: bool | None = None
+    done: bool | None = None
+    archived: bool | None = None
+    local_only: bool | None = None
+    tags: list[str] | None = None
+
+
+@router.patch("/items/{iid}")
+def patch_item(iid: int, body: ItemPatch, sync: bool = False, p: Principal = Depends(require("admin")),
+               state: AppState = Depends(get_state)):
+    it = _item_or_404(state, iid)
+    fields = body.model_dump(exclude_unset=True, exclude={"tags"})
+    if "body" in fields and it["kind"] == "checklist":
+        raise HTTPException(422, "edit checklist rows via /checklist, or convert to a note first")
+    if any(v is None for v in fields.values()):
+        raise HTTPException(422, "null not allowed")
+    state.repo.update_item(iid, **fields)
+    if body.tags is not None or "body" in fields or "title" in fields:
+        text = f"{fields.get('title', it['title'])} {fields.get('body', it['body'])}"
+        manual = (body.tags if body.tags is not None else state.repo.manual_tags(iid))
+        try:
+            state.repo.set_item_tags(iid, [*manual, *extract_hashtags(text)], auto=False)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    if {"title", "body"} & fields.keys() or body.tags is not None:
+        _reembed(state, iid, sync)
+    return state.repo.get_item(iid)
+
+
+# ---------- trash ----------
+@router.delete("/items/{iid}")
+def delete_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.soft_delete(iid):
+        raise HTTPException(404, "item not found")
+    return {"ok": True, "purged_after_days": 30}
+
+
+@router.post("/items/{iid}/restore")
+def restore_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not state.repo.restore(iid):
+        raise HTTPException(404, "item not in trash")
+    return state.repo.get_item(iid)
+
+
+@router.delete("/items/{iid}/permanent")
+def permanent_delete(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    _item_or_404(state, iid)
+    state.hard_delete([iid])
+    return {"ok": True}
+
+
+# ---------- checklists ----------
+class CheckIn(BaseModel):
+    text: str | None = Field(None, min_length=1, max_length=1000)
+    done: bool | None = None
+
+
+def _checklist_item(state, iid):
+    it = _item_or_404(state, iid)
+    if it["kind"] != "checklist":
+        raise HTTPException(422, "item is not a checklist")
+    return it
+
+
+@router.post("/items/{iid}/checklist", status_code=201)
+def add_check(iid: int, body: CheckIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    _checklist_item(state, iid)
+    if not body.text:
+        raise HTTPException(422, "text required")
+    state.repo.add_check(iid, body.text)
+    return state.repo.get_item(iid)
+
+
+@router.patch("/items/{iid}/checklist/{cid}")
+def edit_check(iid: int, cid: int, body: CheckIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    _checklist_item(state, iid)
+    if not state.repo.update_check(iid, cid, text=body.text, done=body.done):
+        raise HTTPException(404, "checklist row not found")
+    return state.repo.get_item(iid)
+
+
+@router.post("/items/{iid}/checklist/{cid}/toggle")
+def toggle_check(iid: int, cid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    _checklist_item(state, iid)
+    if not state.repo.update_check(iid, cid, toggle=True):
+        raise HTTPException(404, "checklist row not found")
+    return state.repo.get_item(iid)
+
+
+@router.delete("/items/{iid}/checklist/{cid}")
+def delete_check(iid: int, cid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    _checklist_item(state, iid)
+    if not state.repo.delete_check(iid, cid):
+        raise HTTPException(404, "checklist row not found")
+    return state.repo.get_item(iid)
+
+
+class Convert(BaseModel):
+    to: str = Field(pattern="^(note|checklist)$")
+
+
+@router.post("/items/{iid}/convert")
+def convert(iid: int, body: Convert, sync: bool = False, p: Principal = Depends(require("admin")),
+            state: AppState = Depends(get_state)):
+    it = _item_or_404(state, iid)
+    if it["kind"] == body.to:
+        return it
+    if body.to == "checklist":
+        if it["kind"] != "note":
+            raise HTTPException(422, "only notes can become checklists")
+        rows = parse_checklist(it["body"], force=True) or []
+        state.repo.replace_checklist(iid, [r[0] for r in rows])
+        for row, (_, done) in zip(state.repo.checklist(iid), rows):
+            if done:
+                state.repo.update_check(iid, row["id"], done=True)
+        state.repo.update_item(iid, kind="checklist", body="")
+    else:
+        if it["kind"] != "checklist":
+            raise HTTPException(422, "only checklists can become notes")
+        body_txt = "\n".join(f"- {'[x] ' if c['done'] else ''}{c['text']}" for c in it["checklist"])
+        state.repo.replace_checklist(iid, [])
+        state.repo.update_item(iid, kind="note", body=body_txt)
+    sync_auto_tags(state.repo, iid)
+    _reembed(state, iid, sync)
+    return state.repo.get_item(iid)
+
+
+# ---------- media ----------
+@router.get("/media/{asset_id}")
+def get_media(asset_id: str, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    a = state.repo.get_asset(asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
+    path = state.settings.upload_dir / a["stored_name"] if a else None
+    if not a or not path.is_file():
+        raise HTTPException(404, "not found")
+    disp = "inline" if a["mime"].startswith(INLINE) else "attachment"
+    return FileResponse(path, media_type=a["mime"], filename=a["original_name"], content_disposition_type=disp,
+                        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})

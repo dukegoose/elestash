@@ -1,0 +1,13 @@
+.venv/
+data/
+.env
+node_modules/
+frontend/dist/
+__pycache__/
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+graphify-out/
+*.log
+server.log

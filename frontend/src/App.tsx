@@ -1,0 +1,303 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Archive, Bell, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { api, type Filter, type Item, type TagInfo } from "./api";
+import { Auth } from "./Auth";
+import { ItemCard } from "./Card";
+import { Composer, type ComposerHandle } from "./Composer";
+import { Drawer } from "./Drawer";
+import { ThemeSwitch, useToast } from "./ui";
+import { applyTheme, errMsg, useLocal, type Theme } from "./util";
+import { AskView, RemindersView, SettingsView } from "./Views";
+
+type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings";
+const NAV: [View, string, typeof Inbox][] = [
+  ["all", "All Items", Inbox], ["pinned", "Pinned", Pin], ["reminders", "Reminders", Bell],
+  ["archived", "Archived", Archive], ["trash", "Trash", Trash2], ["notag", "No Tag", TagIcon],
+];
+const KINDS = ["note", "checklist", "link", "image", "voice", "video", "file"];
+const SOURCES = ["web", "ios", "email", "telegram"];
+const DATE_HINT = /\b(today|yesterday|this week|last week|this month|last month|last \d+ days)\b/i;
+const useDesktop = () => {
+  const [d, setD] = useState(() => matchMedia("(min-width:1024px)").matches);
+  useEffect(() => {
+    const m = matchMedia("(min-width:1024px)"), f = () => setD(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, []);
+  return d;
+};
+
+export function App() {
+  const [phase, setPhase] = useState<"loading" | "setup" | "login" | "app">("loading");
+  const boot = useCallback(async () => {
+    try {
+      if ((await api.setupStatus()).setup_required) return setPhase("setup");
+      await api.me();
+      setPhase("app");
+    } catch { setPhase("login"); }
+  }, []);
+  useEffect(() => { boot(); const f = () => setPhase("login"); window.addEventListener("unauth", f); return () => window.removeEventListener("unauth", f); }, [boot]);
+  if (phase === "loading") return null;
+  if (phase === "setup" || phase === "login") return <Auth setup={phase === "setup"} onDone={boot} />;
+  return <Shell onLogout={() => api.logout().finally(() => setPhase("login"))} />;
+}
+
+function Shell({ onLogout }: { onLogout: () => void }) {
+  const toast = useToast(), desktop = useDesktop();
+  const [view, setView] = useState<View>("all"), [tag, setTag] = useState(""), [kind, setKind] = useState(""), [source, setSource] = useState("");
+  const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
+  const [density, setDensityL] = useLocal("density", "normal");
+  const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
+  const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
+  const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
+
+  const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
+
+  // Apply server-side theme/density once; local choice already painted by the inline script.
+  useEffect(() => {
+    api.settings().then((s) => {
+      if (s.theme) applyTheme(s.theme as Theme);
+      if (s.preferences?.density) setDensityL(s.preferences.density);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => { const t = setTimeout(() => setDq(q), 200); return () => clearTimeout(t); }, [q]);
+
+  const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); }, []);
+  const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
+  const filter: Filter = { kind, source, tag, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
+  const isFeed = !["reminders", "ask", "settings"].includes(view);
+  const load = useCallback(() => {
+    if (!isFeed) return;
+    api.items(filter, dq).then(setItems).catch((e) => toast({ msg: errMsg(e) })).finally(() => setLoading(false));
+    loadTags(); loadRem();
+  }, [view, tag, kind, source, dq]);
+  useEffect(() => { setLoading(true); load(); }, [load]);
+  // Poll while the worker is still transcribing / fetching.
+  const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");
+  useEffect(() => { if (!busy) return; const t = setInterval(load, 4000); return () => clearInterval(t); }, [busy, load]);
+
+  // Share target + shortcuts
+  useEffect(() => {
+    const p = new URLSearchParams(location.search), shared = [p.get("title"), p.get("text"), p.get("url")].filter(Boolean).join("\n");
+    if (shared) { history.replaceState(null, "", "/"); setTimeout(() => (desktop ? composer.current?.prefill(shared) : (setSheet(true), setTimeout(() => composer.current?.prefill(shared), 50))), 100); }
+  }, []);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); go("all"); search.current?.focus(); }
+      const el = e.target as HTMLElement;
+      if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !/INPUT|TEXTAREA|SELECT/.test(el.tagName) && !el.isContentEditable) {
+        e.preventDefault(); desktop ? document.getElementById("composer")?.focus() : setSheet(true);
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [desktop]);
+
+  // Full-window drag and drop
+  useEffect(() => {
+    let n = 0;
+    const has = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
+    const enter = (e: DragEvent) => { if (has(e)) { n++; setDragging(true); } };
+    const leave = (e: DragEvent) => { if (has(e) && --n <= 0) { n = 0; setDragging(false); } };
+    const over = (e: DragEvent) => has(e) && e.preventDefault();
+    const drop = (e: DragEvent) => {
+      if (!has(e)) return;
+      e.preventDefault(); n = 0; setDragging(false);
+      const fs = [...(e.dataTransfer?.files ?? [])];
+      if (fs.length) composer.current?.upload(fs);
+    };
+    window.addEventListener("dragenter", enter); window.addEventListener("dragleave", leave);
+    window.addEventListener("dragover", over); window.addEventListener("drop", drop);
+    return () => { window.removeEventListener("dragenter", enter); window.removeEventListener("dragleave", leave); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
+  }, []);
+
+  const go = (v: View) => { setView(v); setTag(""); setOpen(null); };
+  const upd = (it: Item) => setItems((p) => p.map((x) => (x.id === it.id ? it : x)));
+  const gone = (id: number) => { setItems((p) => p.filter((x) => x.id !== id)); loadTags(); };
+  const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
+
+  const shown = sort === "old" ? [...items].reverse() : items;
+  const title = tag ? `#${tag}` : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
+  const dateHint = DATE_HINT.exec(q)?.[0];
+
+  const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
+    <button key={v} aria-current={view === v && !tag} onClick={() => go(v)}
+      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !tag ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
+      <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-white">{remCount}</span>}
+    </button>
+  );
+
+  const searchBar = (
+    <div className="relative flex-1">
+      <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-mute" />
+      <input ref={search} className="input !pl-9 !pr-24" type="search" placeholder="Search by words or meaning" aria-label="Search" value={q}
+        onChange={(e) => { setQ(e.target.value); if (!isFeed) go("all"); }} />
+      {q.trim() && <span className="pill absolute right-3 top-1/2 -translate-y-1/2 text-accent">Hybrid</span>}
+    </div>
+  );
+
+  return (
+    <div className="flex h-full">
+      {/* Sidebar (desktop) */}
+      <aside className="frost hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
+        <div className="flex items-center gap-2 px-5 pb-3 pt-5">
+          <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg" /><span className="text-xl font-semibold tracking-tight">Elestash</span>
+        </div>
+        <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="Library">
+          {NAV.map(([v, l, I]) => navBtn(v, l, I))}
+          {navBtn("ask", "Ask Your Library", Sparkles)}
+          <div className="flex items-center justify-between px-3 pb-1 pt-5 text-xs font-medium uppercase tracking-wide text-mute">
+            Hashtags
+            <span>
+              <button className="icon-btn !h-6 !w-6" aria-label="Edit tags" aria-pressed={editTags} onClick={() => setEditTags(!editTags)}><Pencil size={13} /></button>
+              <NewTag onDone={loadTags} />
+            </span>
+          </div>
+          {tags.map((t) => editTags ? <TagEditor key={t.id} t={t} onDone={() => { loadTags(); load(); }} />
+            : (
+              <button key={t.id} onClick={() => { setView("all"); setTag(t.name); }}
+                className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-3 text-[15px] ${tag === t.name ? "bg-sunk font-medium" : "hover:bg-sunk"}`}>
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: t.color }} /><span className="truncate">{t.name}</span>
+                <span className="tnum ml-auto text-xs text-mute">{t.count}</span>
+              </button>
+            ))}
+        </nav>
+        <div className="space-y-2 border-t border-line p-3">
+          {navBtn("settings", "Settings", Settings)}
+          <div className="flex items-center justify-between px-1"><ThemeSwitch compact /><button className="icon-btn" aria-label="Sign out" title="Sign out" onClick={onLogout}><LogOut size={17} /></button></div>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Header */}
+        <header className="frost safe-t sticky top-0 z-20 border-b border-line">
+          <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2.5 lg:px-6">
+            {isFeed ? searchBar : <h1 className="flex-1 truncate px-1 text-xl font-semibold lg:text-2xl">{title}</h1>}
+            <button className="icon-btn !h-11 !w-11 lg:hidden" aria-label="Ask Your Library" onClick={() => go("ask")}><Sparkles size={20} /></button>
+            <div className="hidden lg:block"><ThemeSwitch compact /></div>
+          </div>
+          {isFeed && (
+            <div className="mx-auto max-w-3xl px-3 pb-2 lg:px-6">
+              <div className="hide-scroll flex items-center gap-2 overflow-x-auto text-sm">
+                {!desktop && (
+                  <>
+                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !tag} onClick={() => go(v)}>{l}</Chip>)}
+                    {tags.map((t) => <Chip key={t.id} on={tag === t.name} onClick={() => { setView("all"); setTag(t.name); }}>#{t.name}</Chip>)}
+                    <span className="mx-1 h-5 w-px shrink-0 bg-line" />
+                  </>
+                )}
+                <Select label="Type" value={kind} set={setKind} opts={KINDS} />
+                <Select label="Source" value={source} set={setSource} opts={SOURCES} />
+                <span className="ml-auto flex shrink-0 gap-2">
+                  <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
+                  <button className="btn !min-h-8" onClick={() => setDensity(density === "compact" ? "normal" : "compact")} aria-label="Toggle card density">{density === "compact" ? "Compact" : "Normal"}</button>
+                </span>
+              </div>
+              {dateHint && <p className="mt-1.5 text-xs text-mute">Date filter: “{dateHint}” is applied. Try today, this week, last 7 days.</p>}
+            </div>
+          )}
+        </header>
+
+        <main className="flex-1 overflow-y-auto" id="main">
+          <div className="mx-auto max-w-3xl space-y-3 px-3 pb-32 pt-4 lg:px-6 lg:pb-12">
+            {isFeed && desktop && <Composer ref={composer} onCaptured={captured} />}
+            {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
+            {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
+            {view === "ask" && <AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} />}
+            {view === "settings" && <SettingsView density={density} setDensity={setDensity} />}
+            {isFeed && (
+              <>
+                {tag && <p className="px-1 text-sm text-mute">Filtering by #{tag} <button className="ml-1 text-accent" onClick={() => setTag("")}>Clear</button></p>}
+                {shown.map((it) => (
+                  <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} onOpen={() => setOpen(it.id)} onChange={upd}
+                    onGone={() => gone(it.id)} onTag={(n) => { setView("all"); setTag(n); }} />
+                ))}
+                {!loading && !items.length && (
+                  <div className="py-16 text-center text-mute">
+                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Capture something above." : "Nothing here."}
+                  </div>
+                )}
+                {items.length >= 200 && <p className="py-3 text-center text-xs text-mute">Showing the 200 most relevant items. Refine your search to see more.</p>}
+              </>
+            )}
+          </div>
+        </main>
+
+        {/* Mobile tab bar */}
+        <nav className="frost safe-b fixed inset-x-0 bottom-0 z-30 border-t border-line lg:hidden" aria-label="Main">
+          <div className="mx-auto grid max-w-lg grid-cols-5">
+            <Tab on={view === "all" && !tag} icon={Inbox} label="Feed" onClick={() => { go("all"); scrollTo(0, 0); }} />
+            <Tab on={false} icon={Search} label="Search" onClick={() => { go("all"); setTimeout(() => search.current?.focus(), 0); }} />
+            <button className="flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs text-accent" aria-label="Capture" onClick={() => setSheet(true)}>
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white"><Plus size={22} /></span>
+            </button>
+            <Tab on={view === "reminders"} icon={Bell} label="Reminders" badge={remCount} onClick={() => go("reminders")} />
+            <Tab on={view === "settings"} icon={Settings} label="Settings" onClick={() => go("settings")} />
+          </div>
+        </nav>
+      </div>
+
+      {/* Mobile capture sheet */}
+      {sheet && !desktop && (
+        <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label="Capture">
+          <div className="absolute inset-0 bg-black/30" onClick={() => setSheet(false)} />
+          <div className="safe-b relative rounded-t-3xl bg-canvas p-3 pb-6" style={{ animation: "rise .2s" }}>
+            <div className="mb-2 flex items-center justify-between px-1"><h2 className="text-lg font-semibold">New capture</h2>
+              <button className="icon-btn !h-11 !w-11" aria-label="Close" onClick={() => setSheet(false)}><X size={20} /></button></div>
+            <Composer ref={composer} onCaptured={captured} />
+          </div>
+        </div>
+      )}
+      {open !== null && <Drawer id={open} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-accent/15 backdrop-blur-sm" style={{ animation: "fade .15s" }}>
+          <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to save to Elestash</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const Chip = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
+  <button onClick={onClick} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-white" : "bg-sunk"}`}>{children}</button>
+);
+const Select = ({ label, value, set, opts }: { label: string; value: string; set: (v: string) => void; opts: string[] }) => (
+  <select aria-label={`Filter by ${label.toLowerCase()}`} value={value} onChange={(e) => set(e.target.value)}
+    className={`min-h-9 shrink-0 rounded-full px-3 ${value ? "bg-accent text-white" : "bg-sunk"}`}>
+    <option value="">{label}: any</option>{opts.map((o) => <option key={o} value={o}>{o}</option>)}
+  </select>
+);
+const Tab = ({ on, icon: I, label, onClick, badge }: { on: boolean; icon: typeof Inbox; label: string; onClick: () => void; badge?: number }) => (
+  <button onClick={onClick} aria-current={on} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${on ? "text-accent" : "text-mute"}`}>
+    <I size={22} />{label}
+    {!!badge && <span className="tnum absolute right-[22%] top-1.5 rounded-full bg-[#FF3B30] px-1.5 text-[10px] text-white">{badge}</span>}
+  </button>
+);
+
+function NewTag({ onDone }: { onDone: () => void }) {
+  const toast = useToast();
+  return (
+    <button className="icon-btn !h-6 !w-6" aria-label="New tag" onClick={async () => {
+      const n = prompt("New tag name");
+      if (!n) return;
+      try { await api.createTag(n.trim().replace(/^#/, "").toLowerCase()); onDone(); } catch (e) { toast({ msg: errMsg(e) }); }
+    }}><Plus size={14} /></button>
+  );
+}
+
+function TagEditor({ t, onDone }: { t: TagInfo; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(t.name);
+  const go = (p: Promise<unknown>) => p.then(onDone).catch((e) => toast({ msg: errMsg(e) }));
+  return (
+    <div className="flex items-center gap-1.5 px-2 py-1">
+      <input type="color" aria-label={`Color for ${t.name}`} defaultValue={t.color} className="h-6 w-6 shrink-0 cursor-pointer rounded-full border-0 bg-transparent p-0"
+        onBlur={(e) => e.target.value !== t.color && go(api.updateTag(t.id, { color: e.target.value }))} />
+      <input className="min-w-0 flex-1 rounded-md bg-sunk px-2 py-1 text-sm outline-none" aria-label={`Rename ${t.name}`} value={name} onChange={(e) => setName(e.target.value)}
+        onBlur={() => name && name !== t.name && go(api.updateTag(t.id, { name: name.toLowerCase() }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      <button className="icon-btn !h-7 !w-7" aria-label={`Delete tag ${t.name}`} onClick={() => confirm(`Delete #${t.name}? Items are kept.`) && go(api.deleteTag(t.id))}><Trash2 size={14} /></button>
+    </div>
+  );
+}

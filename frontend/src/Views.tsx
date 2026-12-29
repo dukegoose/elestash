@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
+import { api, type Item, type Reminder } from "./api";
+import { ItemCard } from "./Card";
+import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
+import { errMsg, when } from "./util";
+
+// ---------------- Reminders ----------------
+export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => void; onCount: (n: number) => void }) {
+  const toast = useToast();
+  const [up, setUp] = useState<Reminder[]>([]), [past, setPast] = useState<Reminder[]>([]);
+  const [title, setTitle] = useState(""), [pick, setPick] = useState(false);
+  const load = useCallback(() => {
+    api.reminders("upcoming").then((r) => { setUp(r); onCount(r.length); }).catch((e) => toast({ msg: errMsg(e) }));
+    api.reminders("past").then(setPast).catch(() => {});
+  }, []);
+  useEffect(load, [load]);
+  const act = (p: Promise<unknown>) => p.then(load).catch((e) => toast({ msg: errMsg(e) }));
+  const create = (d: Date) => { setPick(false); if (!title.trim()) return toast({ msg: "Add a title first" }); act(api.createReminder({ title: title.trim(), due_at: d.toISOString() })).then(() => setTitle("")); };
+  const list = (rs: Reminder[], isUp: boolean) => rs.map((r) => (
+    <li key={r.id} className="flex min-h-14 items-center gap-3 px-4 py-2">
+      <button className="min-w-0 flex-1 text-left" disabled={!r.item_id} onClick={() => r.item_id && onOpen(r.item_id)}>
+        <div className="truncate text-[15px]">{r.title || "Reminder"}</div>
+        <div className="tnum text-xs text-mute">{when(r.due_at)}{!isUp && ` · ${r.status}`}</div>
+      </button>
+      {isUp && <>
+        <button className="icon-btn !h-11 !w-11" aria-label="Complete" onClick={() => act(api.reminderAction(r.id, "complete"))}><Check size={18} /></button>
+        <button className="icon-btn !h-11 !w-11" aria-label="Dismiss" onClick={() => act(api.reminderAction(r.id, "dismiss"))}><X size={18} /></button>
+      </>}
+      <button className="icon-btn !h-11 !w-11" aria-label="Delete reminder" onClick={() => act(api.deleteReminder(r.id))}><Trash2 size={17} /></button>
+    </li>
+  ));
+  return (
+    <div className="space-y-6">
+      <div className="card relative flex gap-2 p-3">
+        <input className="input" placeholder="Remind me to…" aria-label="Reminder title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <button className="btn btn-primary !min-h-11" onClick={() => setPick(!pick)}><Bell size={15} />When</button>
+        {pick && <div className="absolute right-3 top-full"><ReminderPicker onPick={create} onClose={() => setPick(false)} /></div>}
+      </div>
+      <Group title="Upcoming">{up.length ? <ul className="divide-y divide-line">{list(up, true)}</ul> : <Empty>Nothing coming up.</Empty>}</Group>
+      <Group title="Past">{past.length ? <ul className="divide-y divide-line">{list(past, false)}</ul> : <Empty>No past reminders.</Empty>}</Group>
+    </div>
+  );
+}
+
+// ---------------- Ask your library ----------------
+export function AskView({ goSettings, onOpen, density }: { goSettings: () => void; onOpen: (id: number) => void; density: string }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null), [q, setQ] = useState(""), [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<{ answer: string; cited: Item[] } | null>(null), [err, setErr] = useState("");
+  useEffect(() => { api.settings().then((s) => setEnabled(!!s.connectors.ai.enabled)).catch(() => setEnabled(false)); }, []);
+  const ask = async () => {
+    if (!q.trim() || busy) return;
+    setBusy(true); setErr(""); setRes(null);
+    try {
+      const r = await api.ask(q.trim());
+      const cited = (await Promise.all(r.cited_item_ids.map((i) => api.item(i).catch(() => null)))).filter(Boolean) as Item[];
+      setRes({ answer: r.answer, cited });
+    } catch (e) { setErr(errMsg(e)); }
+    setBusy(false);
+  };
+  if (enabled === null) return null;
+  if (!enabled) return (
+    <div className="card p-8 text-center">
+      <Sparkles className="mx-auto mb-3 text-mute" />
+      <h2 className="text-lg font-semibold">Ask Your Library is off</h2>
+      <p className="mx-auto mt-1 max-w-sm text-sm text-mute">Elestash is local-first. Your library is only sent to an AI provider if you turn one on, and items marked Local only are never sent.</p>
+      <button className="btn btn-primary mt-4 !min-h-11" onClick={goSettings}>Open Settings</button>
+    </div>
+  );
+  return (
+    <div className="space-y-4">
+      <div className="card flex gap-2 p-3">
+        <input className="input" placeholder="Ask anything about your saved items…" aria-label="Question" value={q} maxLength={2000}
+          onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()} />
+        <button className="btn btn-primary !min-h-11" disabled={busy || !q.trim()} onClick={ask}>{busy ? "Thinking…" : "Ask"}</button>
+      </div>
+      {err && <p role="alert" className="text-sm text-[#FF3B30]">{err}</p>}
+      {res && (
+        <>
+          <div className="card whitespace-pre-wrap p-5 text-[15px] leading-relaxed">{res.answer}</div>
+          {res.cited.length > 0 && <h3 className="px-1 text-sm font-semibold text-mute">Sources</h3>}
+          {res.cited.map((it) => <ItemCard key={it.id} item={it} q="" compact={density === "compact"} onTag={() => {}} onOpen={() => onOpen(it.id)} onChange={() => {}} onGone={() => {}} />)}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------------- Settings ----------------
+const Group = ({ title, children, footer }: { title: string; children: ReactNode; footer?: string }) => (
+  <section><h2 className="mb-1.5 px-4 text-[13px] font-medium uppercase tracking-wide text-mute">{title}</h2>
+    <div className="card overflow-hidden">{children}</div>{footer && <p className="mt-1.5 px-4 text-xs text-mute">{footer}</p>}</section>
+);
+const Empty = ({ children }: { children: ReactNode }) => <p className="p-4 text-sm text-mute">{children}</p>;
+const Row = ({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) => (
+  <div className="flex min-h-12 items-center gap-3 border-b border-line px-4 py-2 last:border-0">
+    <div className="w-36 shrink-0 text-[15px] sm:w-44">{label}{hint && <div className="text-xs text-mute">{hint}</div>}</div>
+    <div className="flex min-w-0 flex-1 justify-end">{children}</div>
+  </div>
+);
+const field = "w-full min-w-0 bg-transparent text-right text-[15px] outline-none placeholder:text-mute";
+
+type Conn = Record<string, any>;
+function Connector({ name, title, footer, fields, extra }: {
+  name: "imap" | "telegram" | "ai"; title: string; footer?: string; extra?: ReactNode;
+  fields: { key: string; label: string; type?: "text" | "number" | "secret" | "list" | "switch"; ph?: string }[];
+}) {
+  const toast = useToast();
+  const [c, setC] = useState<Conn | null>(null), [secrets, setSecrets] = useState<Conn>({}), [busy, setBusy] = useState(false);
+  useEffect(() => { api.settings().then((s) => setC(s.connectors[name])).catch(() => {}); }, [name]);
+  if (!c) return null;
+  const set = (k: string, v: any) => setC({ ...c, [k]: v });
+  const save = async () => {
+    setBusy(true);
+    const body: Conn = {};
+    for (const f of fields) {
+      if (f.type === "secret") { if (secrets[f.key]) body[f.key] = secrets[f.key]; }
+      else if (f.type === "list") body[f.key] = name === "telegram" ? toIds(c[f.key]) : toList(c[f.key]);
+      else if (f.type === "number") body[f.key] = Number(c[f.key]) || 0;
+      else body[f.key] = c[f.key];
+    }
+    body.enabled = !!c.enabled;
+    try { setC(await api.putConnector(name, body)); setSecrets({}); toast({ msg: `${title} saved` }); } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  return (
+    <Group title={title} footer={footer}>
+      <Row label="Enabled"><Switch on={!!c.enabled} onChange={(v) => set("enabled", v)} label={`Enable ${title}`} /></Row>
+      {fields.map((f) => (
+        <Row key={f.key} label={f.label}>
+          {f.type === "switch" ? <Switch on={!!c[f.key]} onChange={(v) => set(f.key, v)} label={f.label} />
+            : f.type === "secret" ? (
+              <input className={field} type="password" autoComplete="off" aria-label={f.label} value={secrets[f.key] ?? ""}
+                placeholder={c[`${f.key}_set`] ? "•••••••• (saved)" : f.ph ?? "Not set"} onChange={(e) => setSecrets({ ...secrets, [f.key]: e.target.value })} />
+            ) : (
+              <input className={field} aria-label={f.label} type={f.type === "number" ? "number" : "text"} placeholder={f.ph}
+                value={Array.isArray(c[f.key]) ? c[f.key].join(", ") : c[f.key] ?? ""} onChange={(e) => set(f.key, e.target.value)} />
+            )}
+        </Row>
+      ))}
+      <div className="flex justify-end gap-2 p-3">
+        {extra}
+        <button className="btn btn-primary" disabled={busy} onClick={save}>Save</button>
+      </div>
+    </Group>
+  );
+}
+const toList = (v: any): string[] => (Array.isArray(v) ? v : String(v ?? "").split(/[,\n]+/)).map((x) => String(x).trim()).filter(Boolean);
+const toIds = (v: any): number[] => toList(v).map(Number).filter((n) => Number.isInteger(n));
+
+function Tokens() {
+  const toast = useToast();
+  const [list, setList] = useState<Awaited<ReturnType<typeof api.tokens>>["tokens"]>([]);
+  const [name, setName] = useState(""), [scopes, setScopes] = useState<string[]>(["capture:write"]), [fresh, setFresh] = useState("");
+  const load = () => api.tokens().then((r) => setList(r.tokens)).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const create = async () => {
+    try { const r = await api.createToken(name.trim() || "iOS Shortcut", scopes); setFresh(r.token); setName(""); load(); }
+    catch (e) { toast({ msg: errMsg(e) }); }
+  };
+  const origin = location.origin;
+  return (
+    <Group title="API Tokens & iOS Shortcut" footer="Tokens are shown once. Revoke any token instantly.">
+      <div className="space-y-3 border-b border-line p-4">
+        <input className="input" placeholder="Token name, e.g. iPhone Shortcut" aria-label="Token name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+        <div className="flex flex-wrap gap-3 text-sm">
+          {[["capture:write", "Capture only"], ["read", "Read"], ["admin", "Full access"]].map(([s, l]) => (
+            <label key={s} className="flex min-h-9 items-center gap-2">
+              <input type="checkbox" className="h-5 w-5 accent-[var(--accent)]" checked={scopes.includes(s)}
+                onChange={(e) => setScopes(e.target.checked ? [...scopes, s] : scopes.filter((x) => x !== s))} />{l}</label>
+          ))}
+        </div>
+        <button className="btn btn-primary !min-h-11" disabled={!scopes.length} onClick={create}>Create token</button>
+        {fresh && (
+          <div className="rounded-xl bg-sunk p-3 text-sm">
+            <p className="mb-1 font-medium">Copy it now. It won't be shown again.</p>
+            <code className="block break-all text-xs">{fresh}</code>
+            <button className="btn mt-2" onClick={() => { navigator.clipboard.writeText(fresh); toast({ msg: "Copied" }); }}><Copy size={14} />Copy</button>
+          </div>
+        )}
+      </div>
+      {list.filter((t) => !t.revoked_at).map((t) => (
+        <Row key={t.id} label={t.name} hint={t.scopes.replace(/,/g, " · ")}>
+          <button className="btn btn-danger" onClick={() => confirm(`Revoke "${t.name}"?`) && api.revokeToken(t.id).then(load)}>Revoke</button>
+        </Row>
+      ))}
+      <details className="p-4 text-sm">
+        <summary className="min-h-9 cursor-pointer font-medium text-accent">iOS Shortcut guide: TikTok, Instagram, Safari, Photos</summary>
+        <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-mute">
+          <li>Create a token above (Capture only) and copy it.</li>
+          <li>Shortcuts app → <b>+</b> → name it <b>Save to Elestash</b> → Details → turn on <b>Show in Share Sheet</b> (accept Any input).</li>
+          <li>Add <b>Get Contents of URL</b>: URL <code>{origin}/api/v1/capture</code>, Method <b>POST</b>.</li>
+          <li>Headers: <code>Authorization</code> = <code>Bearer YOUR_TOKEN</code>. Request Body: <b>Form</b>.</li>
+          <li>Add form fields: <code>url</code> (Text) = Shortcut Input for links; or <code>file</code> (File) = Shortcut Input for photos and videos. Add <code>source</code> = <code>ios</code>.</li>
+          <li><b>TikTok / Instagram:</b> Share → Save to Elestash. The link is saved instantly; captions or audio are transcribed locally.</li>
+          <li><b>Safari:</b> Share → Save to Elestash saves the page and archives its text.</li>
+          <li><b>Photos:</b> select photos or videos → Share → Save to Elestash.</li>
+          <li>Needs HTTPS when you're away from home. See docs/IOS_SHORTCUT.md for details.</li>
+        </ol>
+      </details>
+    </Group>
+  );
+}
+
+export function SettingsView({ density, setDensity }: { density: string; setDensity: (d: string) => void }) {
+  const toast = useToast();
+  const [tz, setTz] = useState("UTC");
+  useEffect(() => { api.settings().then((s) => setTz(s.timezone)).catch(() => {}); }, []);
+  const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
+  const [testing, setTesting] = useState(false);
+  const test = async () => {
+    setTesting(true);
+    try { await api.testAI(); toast({ msg: "Connection OK" }); } catch (e) { toast({ msg: errMsg(e) }); }
+    setTesting(false);
+  };
+  return (
+    <div className="space-y-7 pb-8">
+      <Group title="General">
+        <Row label="Appearance"><ThemeSwitch /></Row>
+        <Row label="Timezone">
+          <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
+            onChange={(e) => { setTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
+            {[...new Set([tz, ...zones])].map((z) => <option key={z}>{z}</option>)}
+          </select>
+        </Row>
+        <Row label="Card density">
+          <div className="inline-flex rounded-lg bg-sunk p-0.5">
+            {["normal", "compact"].map((d) => (
+              <button key={d} aria-pressed={density === d} className={`min-h-8 rounded-md px-3 text-sm capitalize ${density === d ? "bg-card shadow-sm" : "text-mute"}`} onClick={() => setDensity(d)}>{d}</button>
+            ))}
+          </div>
+        </Row>
+      </Group>
+      <Tokens />
+      <Connector name="imap" title="Email Intake" footer="Off by default. Only allowlisted senders are saved. Passwords are encrypted and never shown again."
+        fields={[
+          { key: "host", label: "IMAP host", ph: "imap.example.com" }, { key: "port", label: "Port", type: "number" },
+          { key: "username", label: "Username" }, { key: "password", label: "Password", type: "secret" },
+          { key: "folder", label: "Folder", ph: "INBOX" }, { key: "allowed_senders", label: "Allowed senders", type: "list", ph: "me@example.com, …" },
+          { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
+          { key: "notify_to", label: "Send reminders to", ph: "you@example.com" },
+        ]} />
+      <Connector name="telegram" title="Telegram Bot" footer="Off by default. Only the user IDs you list can save items."
+        fields={[
+          { key: "bot_token", label: "Bot token", type: "secret", ph: "From @BotFather" },
+          { key: "allowed_user_ids", label: "Allowed user IDs", type: "list", ph: "123456789, …" },
+          { key: "confirm", label: "Reply on save", type: "switch" },
+        ]} />
+      <Connector name="ai" title="AI Provider (Optional)" footer="Off by default. When on, questions and the matching items are sent to this provider. Items marked Local only are never sent."
+        fields={[
+          { key: "base_url", label: "Base URL", ph: "https://api.openai.com/v1" }, { key: "model", label: "Model", ph: "gpt-4o-mini" },
+          { key: "api_key", label: "API key", type: "secret" },
+        ]}
+        extra={<button className="btn" disabled={testing} onClick={test}>{testing ? "Testing…" : "Test Connection"}</button>} />
+    </div>
+  );
+}

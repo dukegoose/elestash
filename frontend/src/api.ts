@@ -1,0 +1,90 @@
+// Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
+export type Tag = { name: string; color: string; auto: boolean };
+export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string };
+export type Check = { id: number; text: string; done: boolean; position: number };
+export type Item = {
+  id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
+  pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
+  meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null;
+  tags: Tag[]; assets: Asset[]; checklist: Check[];
+};
+export type TagInfo = { id: number; name: string; color: string; count: number };
+export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
+export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
+export type Settings = {
+  theme: string; timezone: string; preferences: Record<string, any>;
+  connectors: { imap: Record<string, any>; telegram: Record<string, any>; ai: Record<string, any> };
+};
+
+export class ApiError extends Error {
+  constructor(public status: number, msg: string) { super(msg); }
+}
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const isForm = body instanceof FormData;
+  const r = await fetch(path, {
+    method, credentials: "same-origin",
+    headers: body !== undefined && !isForm ? { "Content-Type": "application/json" } : undefined,
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+  });
+  if (!r.ok) {
+    let msg = r.statusText;
+    try {
+      const d = (await r.json()).detail;
+      msg = typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : msg;
+    } catch { /* non-JSON error */ }
+    if (r.status === 401 && !path.startsWith("/api/v1/auth/login")) window.dispatchEvent(new Event("unauth"));
+    throw new ApiError(r.status, msg);
+  }
+  return r.json();
+}
+const get = <T,>(p: string) => req<T>("GET", p);
+const qs = (o: Record<string, any>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== "" && v !== null && v !== false) p.set(k, String(v));
+  const s = p.toString();
+  return s ? "?" + s : "";
+};
+
+export type Filter = { kind?: string; source?: string; tag?: string; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean };
+
+export const api = {
+  setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
+  setup: (username: string, password: string) => req("POST", "/api/v1/auth/setup", { username, password }),
+  login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
+  logout: () => req("POST", "/api/v1/auth/logout"),
+  me: () => get<{ id: number; username: string }>("/api/v1/auth/me"),
+  tokens: () => get<{ tokens: TokenInfo[] }>("/api/v1/auth/tokens"),
+  createToken: (name: string, scopes: string[]) =>
+    req<{ id: number; name: string; scopes: string[]; token: string }>("POST", "/api/v1/auth/tokens", { name, scopes }),
+  revokeToken: (id: number) => req("DELETE", `/api/v1/auth/tokens/${id}`),
+
+  items: (f: Filter, q: string, limit = 200) =>
+    get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit })).then((r) => r.items),
+  item: (id: number) => get<Item>(`/api/v1/items/${id}`),
+  capture: (fd: FormData) => req<Item>("POST", "/api/v1/capture", fd),
+  patch: (id: number, b: Partial<Pick<Item, "title" | "body" | "pinned" | "done" | "archived" | "local_only">> & { tags?: string[] }) =>
+    req<Item>("PATCH", `/api/v1/items/${id}`, b),
+  trash: (id: number) => req("DELETE", `/api/v1/items/${id}`),
+  restore: (id: number) => req<Item>("POST", `/api/v1/items/${id}/restore`),
+  purge: (id: number) => req("DELETE", `/api/v1/items/${id}/permanent`),
+  toggleCheck: (id: number, cid: number) => req<Item>("POST", `/api/v1/items/${id}/checklist/${cid}/toggle`),
+  convert: (id: number, to: "note" | "checklist") => req<Item>("POST", `/api/v1/items/${id}/convert`, { to }),
+
+  tags: () => get<{ tags: TagInfo[] }>("/api/v1/tags").then((r) => r.tags),
+  createTag: (name: string, color?: string) => req<TagInfo>("POST", "/api/v1/tags", { name, color }),
+  updateTag: (id: number, b: { name?: string; color?: string }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),
+  deleteTag: (id: number) => req("DELETE", `/api/v1/tags/${id}`),
+
+  reminders: (when: "upcoming" | "past") => get<{ reminders: Reminder[] }>(`/api/v1/reminders?when=${when}`).then((r) => r.reminders),
+  createReminder: (b: { title?: string; due_at: string; item_id?: number }) => req<Reminder>("POST", "/api/v1/reminders", b),
+  reminderAction: (id: number, a: "complete" | "dismiss") => req<Reminder>("POST", `/api/v1/reminders/${id}/${a}`),
+  deleteReminder: (id: number) => req("DELETE", `/api/v1/reminders/${id}`),
+
+  settings: () => get<Settings>("/api/v1/settings"),
+  putSettings: (b: { theme?: string; timezone?: string; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
+  putConnector: (name: string, b: Record<string, any>) => req<Record<string, any>>("PUT", `/api/v1/settings/connectors/${name}`, b),
+  testAI: () => req<{ ok: boolean }>("POST", "/api/v1/settings/test-ai"),
+  ask: (question: string) => req<{ answer: string; cited_item_ids: number[]; context_item_ids: number[] }>("POST", "/api/v1/ai/ask", { question }),
+  health: () => get<any>("/health"),
+};

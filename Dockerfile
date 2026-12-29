@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+# ---- Stage 1: build the web UI (Node 22) ----
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/ ./
+RUN npm ci && npm run build
+
+# ---- Stage 2: runtime ----
+FROM python:3.13-slim
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH="/app/.venv/bin:$PATH" \
+    ELESTASH_DATA_DIR=/data ELESTASH_HOST=0.0.0.0 ELESTASH_PORT=8787 PYTHONUNBUFFERED=1
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY backend ./backend
+COPY --from=web /web/dist ./frontend/dist
+RUN useradd --system --uid 1000 --create-home elestash && mkdir /data && chown elestash:elestash /data
+USER elestash
+VOLUME /data
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8787/health', timeout=4)" || exit 1
+CMD ["python", "-m", "backend.main"]

@@ -1,0 +1,244 @@
+"""Auth primitives, CSRF check, rate limiting, secret encryption, SSRF guard, upload validation."""
+import base64
+import hashlib
+import ipaddress
+import os
+import re
+import secrets
+import socket
+import time
+import uuid
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+SESSION_COOKIE = "capture_session"
+SESSION_TTL = 30 * 24 * 3600
+SCOPES = {"capture:write", "read", "admin"}
+
+# ---------- passwords & tokens ----------
+_ph = PasswordHasher()  # Argon2id by default
+
+
+def hash_password(pw: str) -> str:
+    return _ph.hash(pw)
+
+
+def verify_password(h: str, pw: str) -> bool:
+    try:
+        return _ph.verify(h, pw)
+    except (VerificationError, InvalidHashError):
+        return False
+
+
+def new_token(prefix: str = "cap") -> str:
+    return f"{prefix}_{secrets.token_urlsafe(32)}"
+
+
+def hash_token(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
+# ---------- CSRF ----------
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def origin_ok(method: str, headers, host: str) -> bool:
+    """Cookie-authenticated state-changing requests must be same-origin."""
+    if method in SAFE_METHODS:
+        return True
+    origin = headers.get("origin")
+    if origin:
+        return origin != "null" and urlsplit(origin).netloc == host
+    return headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none")
+
+
+# ---------- login rate limiter ----------
+class RateLimiter:
+    def __init__(self, max_fails: int = 5, window: int = 300):
+        self.max, self.window = max_fails, window
+        self._f: dict[str, deque] = defaultdict(deque)
+
+    def _prune(self, key):
+        q, now = self._f[key], time.monotonic()
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return q
+
+    def blocked(self, key: str) -> bool:
+        return len(self._prune(key)) >= self.max
+
+    def fail(self, key: str):
+        self._prune(key).append(time.monotonic())
+
+    def reset(self, key: str):
+        self._f.pop(key, None)
+
+
+# ---------- Fernet for connector secrets ----------
+def make_fernet(secret_key: str) -> Fernet:
+    k = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"capture-app connector secrets").derive(
+        secret_key.encode()
+    )
+    return Fernet(base64.urlsafe_b64encode(k))
+
+
+def encrypt(f: Fernet, s: str) -> str:
+    return f.encrypt(s.encode()).decode()
+
+
+def decrypt(f: Fernet, s: str) -> str:
+    try:
+        return f.decrypt(s.encode()).decode()
+    except InvalidToken:
+        return ""  # key changed; treat as unset
+
+
+# ---------- SSRF guard ----------
+class SSRFError(ValueError):
+    pass
+
+
+def resolve_host(host: str, port: int) -> list[str]:
+    try:
+        return list({ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
+    except socket.gaierror as e:
+        raise SSRFError(f"cannot resolve {host}") from e
+
+
+def _ip_blocked(ip: str) -> bool:
+    a = ipaddress.ip_address(ip.split("%")[0])
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    allow_raw = os.environ.get("ELESTASH_ALLOW_PROXY_NETS", "").strip()
+    if allow_raw:
+        for cidr in allow_raw.split(","):
+            cidr = cidr.strip()
+            if cidr and a in ipaddress.ip_network(cidr, strict=False):
+                return False
+    # not is_global covers loopback, RFC1918, link-local (incl. 169.254.169.254), CGNAT, IPv6 ULA, multicast...
+    return not a.is_global or a.is_multicast
+
+
+def check_url(url: str) -> tuple[str, list[str]]:
+    """Validate scheme + resolve DNS; return (host, safe_ips). Raises SSRFError."""
+    p = urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise SSRFError("only http(s) URLs are allowed")
+    if p.username or p.password:
+        raise SSRFError("credentials in URL not allowed")
+    port = p.port or (443 if p.scheme == "https" else 80)
+    ips = resolve_host(p.hostname, port)
+    if not ips or any(_ip_blocked(i) for i in ips):
+        raise SSRFError("URL resolves to a non-public address")
+    return p.hostname, ips
+
+
+def safe_fetch(url: str, *, max_bytes: int = 5_000_000, timeout: float = 15, max_redirects: int = 5,
+               transport: httpx.BaseTransport | None = None) -> httpx.Response:
+    """GET with the SSRF guard applied to every hop. The connection is pinned to the validated IP
+    (Host header + SNI preserved) so DNS rebinding between check and connect is not possible."""
+    headers_base = {"User-Agent": "Elestash/0.1 (+link-preview)"}
+    with httpx.Client(follow_redirects=False, timeout=timeout, transport=transport) as c:
+        for _ in range(max_redirects + 1):
+            host, ips = check_url(url)
+            p = urlsplit(url)
+            ip = ips[0]
+            netloc = f"[{ip}]" if ":" in ip else ip
+            if p.port:
+                netloc += f":{p.port}"
+            pinned = p._replace(netloc=netloc).geturl()
+            headers = {**headers_base, "Host": p.netloc.rsplit("@", 1)[-1]}
+            ext = {"sni_hostname": host} if p.scheme == "https" else {}
+            with c.stream("GET", pinned, headers=headers, extensions=ext) as r:
+                if r.is_redirect and r.headers.get("location"):
+                    url = urljoin(url, r.headers["location"])
+                    continue
+                buf = bytearray()
+                for chunk in r.iter_bytes():
+                    buf += chunk
+                    if len(buf) > max_bytes:
+                        raise SSRFError("response too large")
+                clean_headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+                return httpx.Response(r.status_code, headers=clean_headers, content=bytes(buf), request=r.request)
+    raise SSRFError("too many redirects")
+
+
+# ---------- uploads ----------
+# ext -> (kind, allowed declared MIME majors, canonical mime)
+UPLOAD_TYPES = {
+    **{e: ("image", ("image",), f"image/{m}") for e, m in
+       [("jpg", "jpeg"), ("jpeg", "jpeg"), ("png", "png"), ("gif", "gif"), ("webp", "webp"), ("heic", "heic"), ("heif", "heif")]},
+    **{e: ("voice", ("audio",), m) for e, m in
+       [("mp3", "audio/mpeg"), ("m4a", "audio/mp4"), ("wav", "audio/wav"), ("ogg", "audio/ogg"), ("oga", "audio/ogg"),
+        ("opus", "audio/ogg"), ("aac", "audio/aac"), ("flac", "audio/flac")]},
+    **{e: ("video", ("video",), m) for e, m in
+       [("mp4", "video/mp4"), ("mov", "video/quicktime"), ("mkv", "video/x-matroska"), ("m4v", "video/mp4")]},
+    "webm": ("video", ("video", "audio"), "video/webm"),
+    "pdf": ("file", ("application",), "application/pdf"),
+    "txt": ("file", ("text",), "text/plain"),
+    "md": ("file", ("text",), "text/plain"),
+    "csv": ("file", ("text",), "text/csv"),
+    "json": ("file", ("application", "text"), "application/json"),
+}
+
+
+class UploadError(ValueError):
+    def __init__(self, msg, status=400):
+        super().__init__(msg)
+        self.status = status
+
+
+@dataclass
+class ValidUpload:
+    original_name: str
+    stored_id: str
+    ext: str
+    kind: str
+    mime: str
+
+    @property
+    def stored_name(self):
+        return f"{self.stored_id}.{self.ext}"
+
+
+def sanitize_filename(name: str) -> str:
+    name = (name or "file").replace("\\", "/").split("/")[-1].replace("\x00", "")
+    name = re.sub(r"[^\w.\- ]", "_", name).strip(". ") or "file"
+    return name[:120]
+
+
+def validate_upload(filename: str, content_type: str | None) -> ValidUpload:
+    safe = sanitize_filename(filename)
+    ext = os.path.splitext(safe)[1].lstrip(".").lower()
+    if ext not in UPLOAD_TYPES:
+        raise UploadError(f"file type .{ext or '?'} not allowed", 415)
+    kind, majors, mime = UPLOAD_TYPES[ext]
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct and ct != "application/octet-stream" and ct.split("/")[0] not in majors:
+        raise UploadError(f"content type {ct} does not match .{ext}", 415)
+    return ValidUpload(safe, uuid.uuid4().hex, ext, kind, mime)
+
+
+def save_upload(dest_dir, up: ValidUpload, fileobj, max_bytes: int) -> int:
+    """Stream to disk under a UUID name; abort and delete if over the cap."""
+    path = dest_dir / up.stored_name
+    size = 0
+    try:
+        with open(path, "wb") as out:
+            while chunk := fileobj.read(1 << 20):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise UploadError("file too large", 413)
+                out.write(chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return size

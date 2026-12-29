@@ -1,0 +1,17 @@
+services:
+  elestash:
+    build: .
+    image: elestash:latest
+    container_name: elestash
+    platform: linux/amd64
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "8787:8787"
+    volumes:
+      - elestash_data:/data
+
+volumes:
+  elestash_data:

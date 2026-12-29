@@ -1,0 +1,126 @@
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { CheckSquare, Lock, LockOpen, Mic, Paperclip, Send, Square, X, Link as LinkIcon, Bell } from "lucide-react";
+import { api } from "./api";
+import { ReminderButton, useToast } from "./ui";
+import { errMsg, named } from "./util";
+
+export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void };
+
+/** One capture call. Used by the composer, voice memos and drag-and-drop. */
+export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null }) {
+  const fd = new FormData();
+  if (f.text) fd.set("text", f.text);
+  if (f.checklist) fd.set("kind", "checklist");
+  if (f.localOnly) fd.set("local_only", "true");
+  fd.set("source", "web");
+  for (const file of f.files ?? []) fd.append("file", named(file, "upload"));
+  const item = await api.capture(fd);
+  if (f.remindAt) await api.createReminder({ item_id: item.id, due_at: f.remindAt.toISOString() });
+  return item;
+}
+
+export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Ref<ComposerHandle> }) {
+  const [text, setText] = useState(""), [files, setFiles] = useState<File[]>([]);
+  const [checklist, setChecklist] = useState(false), [localOnly, setLocalOnly] = useState(false);
+  const [remind, setRemind] = useState<Date | null>(null), [busy, setBusy] = useState(false), [focus, setFocus] = useState(false);
+  const ta = useRef<HTMLTextAreaElement>(null), pick = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+  const rec = useRecorder(async (blob) => {
+    try { await captureForm({ files: [named(blob, "voice-memo")], localOnly }); onCaptured(); toast({ msg: "Voice memo saved. Transcribing…" }); }
+    catch (e) { toast({ msg: errMsg(e) }); }
+  });
+
+  useEffect(() => { const t = ta.current!; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 320) + "px"; }, [text]);
+
+  const submit = async () => {
+    if (busy || (!text.trim() && !files.length)) return;
+    setBusy(true);
+    try {
+      await captureForm({ text, files, checklist: checklist && !files.length, localOnly, remindAt: remind });
+      setText(""); setFiles([]); setRemind(null); setChecklist(false); onCaptured();
+    } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+
+  useImperativeHandle(ref, () => ({
+    upload: async (fs) => {
+      try { for (const f of fs) await captureForm({ files: [f], localOnly }); onCaptured(); toast({ msg: `Saved ${fs.length} file${fs.length > 1 ? "s" : ""}` }); }
+      catch (e) { toast({ msg: errMsg(e) }); }
+    },
+    prefill: (t) => { setText(t); ta.current?.focus(); },
+  }));
+
+  const first = text.trim().split("\n")[0];
+  const hint = /^https?:\/\/\S+$/i.test(text.trim()) ? "Link" : /^\s*[-*] /.test(first) && text.includes("\n") ? "Checklist" : "";
+  const open = focus || text || files.length || rec.on;
+
+  return (
+    <section className={`card transition-shadow ${open ? "shadow-lg" : ""}`} aria-label="Quick capture">
+      <textarea id="composer" ref={ta} rows={open ? 3 : 1} value={text} placeholder={checklist ? "One item per line…" : "Capture a note, link, or idea…"}
+        aria-label="Quick capture"
+        className="block w-full resize-none bg-transparent px-4 pt-3.5 text-[17px] outline-none placeholder:text-mute"
+        onChange={(e) => setText(e.target.value)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }}
+        onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.length) { e.preventDefault(); setFiles((p) => [...p, ...fs]); } }} />
+      {(files.length > 0 || hint || remind || localOnly) && (
+        <div className="flex flex-wrap gap-2 px-4 pt-1">
+          {hint && <span className="pill text-accent">{hint === "Link" ? <LinkIcon size={12} /> : <CheckSquare size={12} />}{hint} detected</span>}
+          {localOnly && <span className="pill"><Lock size={12} />Local only</span>}
+          {remind && <span className="pill"><Bell size={12} />{remind.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+            <button aria-label="Remove reminder" onClick={() => setRemind(null)}><X size={12} /></button></span>}
+          {files.map((f, i) => (
+            <span key={i} className="pill max-w-48"><span className="truncate">{f.name || "Pasted image"}</span>
+              <button aria-label="Remove attachment" onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={12} /></button></span>
+          ))}
+        </div>
+      )}
+      {rec.on && (
+        <div className="flex items-center gap-3 px-4 pt-2 text-sm" role="status">
+          <span className="wave" aria-hidden>{[0, 1, 2, 3, 4, 5, 6].map((i) => <i key={i} style={{ animationDelay: `${i * 0.12}s` }} />)}</span>
+          <span className="tnum font-medium">{Math.floor(rec.sec / 60)}:{String(rec.sec % 60).padStart(2, "0")}</span>
+          <span className="text-mute">Recording…</span>
+          <button className="btn btn-danger ml-auto" onClick={rec.cancel}>Cancel</button>
+          <button className="btn btn-primary" onClick={rec.stop}><Square size={14} fill="currentColor" />Save</button>
+        </div>
+      )}
+      <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
+        <input ref={pick} type="file" multiple hidden accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.json"
+          onChange={(e) => { setFiles((p) => [...p, ...(e.target.files ?? [])]); e.target.value = ""; }} />
+        <button className="icon-btn" aria-label="Attach file, photo or video" title="Attach" onClick={() => pick.current?.click()}><Paperclip size={18} /></button>
+        <button className={`icon-btn ${rec.on ? "on" : ""}`} aria-label="Record voice memo" title="Record voice memo" onClick={rec.on ? rec.stop : rec.start}><Mic size={18} /></button>
+        <button className={`icon-btn ${checklist ? "on" : ""}`} aria-pressed={checklist} aria-label="Checklist mode" title="Checklist mode" onClick={() => setChecklist(!checklist)}><CheckSquare size={18} /></button>
+        <button className={`icon-btn ${localOnly ? "on" : ""}`} aria-pressed={localOnly} aria-label="Local only (never sent to AI)" title="Local only: never sent to AI" onClick={() => setLocalOnly(!localOnly)}>
+          {localOnly ? <Lock size={18} /> : <LockOpen size={18} />}</button>
+        <ReminderButton onPick={setRemind} />
+        <span className="ml-auto hidden text-xs text-mute sm:block">⌘↵ to save</span>
+        <button className="btn btn-primary ml-2 !min-h-9" disabled={busy || (!text.trim() && !files.length)} onClick={submit}><Send size={15} />Save</button>
+      </div>
+    </section>
+  );
+}
+
+function useRecorder(onDone: (b: Blob) => void) {
+  const [on, setOn] = useState(false), [sec, setSec] = useState(0);
+  const mr = useRef<MediaRecorder | null>(null), chunks = useRef<Blob[]>([]), tm = useRef(0), keep = useRef(true);
+  const toast = useToast();
+  useEffect(() => () => { keep.current = false; mr.current?.state === "recording" && mr.current.stop(); clearInterval(tm.current); }, []);
+  const end = (save: boolean) => { keep.current = save; mr.current?.stop(); };
+  return {
+    on, sec, stop: () => end(true), cancel: () => end(false),
+    start: async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = ["audio/webm;codecs=opus", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported(m));
+        const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        chunks.current = []; keep.current = true; mr.current = r;
+        r.ondataavailable = (e) => e.data.size && chunks.current.push(e.data);
+        r.onstop = () => {
+          stream.getTracks().forEach((t) => t.stop()); clearInterval(tm.current); setOn(false);
+          if (keep.current && chunks.current.length) onDone(new Blob(chunks.current, { type: r.mimeType }));
+        };
+        r.start(); setSec(0); setOn(true);
+        tm.current = window.setInterval(() => setSec((s) => s + 1), 1000);
+      } catch { toast({ msg: "Microphone unavailable. Check browser permissions (HTTPS required)." }); }
+    },
+  };
+}
