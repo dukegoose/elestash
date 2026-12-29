@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-SCHEMA_VERSION = 4
-# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+UNSET = object()
+SCHEMA_VERSION = 5
+# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -92,8 +93,22 @@ def prefs_key(uid: int) -> str:
     return f"prefs:{uid}"
 
 
+# New columns (added with _add_cols before the v5 index/triggers that use them are created).
+V5_COLS = {"tags": {"parent_id": "INTEGER REFERENCES tags(id) ON DELETE SET NULL", "hidden": "INTEGER NOT NULL DEFAULT 0",
+                    "trigger_keywords": "TEXT"}}
+SCHEMA_V5 = """
+CREATE INDEX IF NOT EXISTS idx_tags_parent ON tags(user_id, parent_id);
+CREATE TRIGGER IF NOT EXISTS tags_parent_same_user_ins BEFORE INSERT ON tags
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM tags WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user tag parent'); END;
+CREATE TRIGGER IF NOT EXISTS tags_parent_same_user_upd BEFORE UPDATE OF parent_id, user_id ON tags
+WHEN NEW.parent_id IS NOT NULL AND (SELECT user_id FROM tags WHERE id=NEW.parent_id) IS NOT NEW.user_id
+BEGIN SELECT RAISE(ABORT, 'cross-user tag parent'); END;
+"""
+
 TRASH_DAYS = 30
-HASHTAG_RE = re.compile(r"(?<![\w&/#])#([A-Za-z][\w-]{0,39})")
+_SEG = r"[A-Za-z][\w-]{0,39}"
+HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
 ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "done", "archived", "local_only",
              "processing_status", "meta", "parent_id"}
 
@@ -104,7 +119,7 @@ def now_iso() -> str:
 
 def norm_tag(name: str) -> str:
     n = name.strip().lstrip("#").lower()
-    if not re.fullmatch(r"[a-z][\w-]{0,39}", n):
+    if not re.fullmatch(r"[a-z][\w-]{0,39}(/[a-z][\w-]{0,39}){0,4}", n):  # `a/b/c` = nested, max 5 levels
         raise ValueError("invalid tag name")
     return n
 
@@ -166,6 +181,9 @@ class Repo:
                     self._upgrade_v1()
                 for st in _stmts(SCHEMA):
                     c.execute(st)
+                self._add_cols(V5_COLS)
+                for st in _stmts(SCHEMA_V5):
+                    c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("foreign key check failed after migration")
@@ -176,6 +194,13 @@ class Repo:
                 raise
             finally:
                 c.execute("PRAGMA foreign_keys=ON")
+
+    def _add_cols(self, spec: dict):
+        for table, cols in spec.items():
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in cols.items():
+                if col not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _backup(self, label):
         dest = f"{self.path}.{label}-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.bak"
@@ -434,7 +459,8 @@ class Repo:
         r = self.q1("SELECT id FROM tags WHERE user_id=? AND name=?", uid, name)
         if r:
             return r["id"]
-        return self.x("INSERT INTO tags(user_id,name,color) VALUES(?,?,?)", uid, name, color or "#888888")
+        parent = self._tag_id(uid, name.rsplit("/", 1)[0]) if "/" in name else None  # `a/b` creates `a`
+        return self.x("INSERT INTO tags(user_id,name,color,parent_id) VALUES(?,?,?,?)", uid, name, color or "#888888", parent)
 
     def set_item_tags(self, uid, item_id, names, auto: bool):
         """Replace the auto (or manual) tag set of an item."""
@@ -458,11 +484,12 @@ class Repo:
                                           "WHERE it.item_id=? AND it.auto=0 AND i.user_id=? ORDER BY t.name", item_id, uid)]
 
     def list_tags(self, uid):
-        return self.q("SELECT t.id,t.name,t.color,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
+        """Flat list; `parent_id` + path-style `name` ("a/b") let the client build the tree."""
+        return self.q("SELECT t.id,t.name,t.color,t.parent_id,t.hidden,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
                       "LEFT JOIN items i ON i.id=it.item_id AND i.deleted_at IS NULL WHERE t.user_id=? GROUP BY t.id ORDER BY t.name", uid)
 
     def _tag(self, uid, tid):
-        return self.q1("SELECT id,name,color FROM tags WHERE id=? AND user_id=?", tid, uid)
+        return self.q1("SELECT id,name,color,parent_id,hidden FROM tags WHERE id=? AND user_id=?", tid, uid)
 
     def create_tag(self, uid, name, color) -> dict:
         n = norm_tag(name)
@@ -470,23 +497,52 @@ class Repo:
             raise KeyError("exists")
         return self._tag(uid, self._tag_id(uid, n, color))
 
-    def update_tag(self, uid, tid, name=None, color=None):
+    def update_tag(self, uid, tid, name=None, color=None, parent=UNSET, hidden=None):
         with self.tx():
-            return self._update_tag(uid, tid, name, color)
+            return self._update_tag(uid, tid, name, color, parent, hidden)
 
-    def _update_tag(self, uid, tid, name, color):
+    def _rename_tag(self, uid, t, new):
+        """Rename/move a tag and its descendants (names are paths). Rejects cycles and collisions."""
+        old = t["name"]
+        if new == old:
+            return
+        if new.startswith(old + "/"):
+            raise ValueError("a tag cannot be nested under itself")
+        moved = self.q("SELECT id,name FROM tags WHERE user_id=? AND (id=? OR substr(name,1,?)=?)", uid, t["id"], len(old) + 1, old + "/")
+        mids = {r["id"] for r in moved}
+        plan = [(r["id"], new + r["name"][len(old):]) for r in moved]
+        for _, n in plan:
+            hit = self.q1("SELECT id FROM tags WHERE user_id=? AND name=?", uid, n)
+            if hit and hit["id"] not in mids:
+                raise KeyError("exists")
+        parent = self._tag_id(uid, new.rsplit("/", 1)[0]) if "/" in new else None
+        if parent in mids:
+            raise ValueError("a tag cannot be nested under itself")
+        for i, n in plan:
+            self.x("UPDATE tags SET name=? WHERE id=? AND user_id=?", n, i, uid)
+        self.x("UPDATE tags SET parent_id=? WHERE id=? AND user_id=?", parent, t["id"], uid)
+        for i in mids:
+            for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", i):
+                self.reindex(r["item_id"])
+
+    def _update_tag(self, uid, tid, name, color, parent, hidden):
         t = self._tag(uid, tid)
         if not t:
             return None
+        if parent is not UNSET:
+            pt = None
+            if parent is not None:
+                pt = self._tag(uid, parent)
+                if not pt:
+                    return None  # someone else's (or missing) tag: same as not found
+            leaf = (name and norm_tag(name) or t["name"]).rsplit("/", 1)[-1]
+            name = f"{pt['name']}/{leaf}" if pt else leaf
         if name is not None:
-            n = norm_tag(name)
-            if n != t["name"] and self.q1("SELECT 1 FROM tags WHERE user_id=? AND name=?", uid, n):
-                raise KeyError("exists")
-            self.x("UPDATE tags SET name=? WHERE id=? AND user_id=?", n, tid, uid)
+            self._rename_tag(uid, t, norm_tag(name))
         if color is not None:
             self.x("UPDATE tags SET color=? WHERE id=? AND user_id=?", color, tid, uid)
-        for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", tid):
-            self.reindex(r["item_id"])
+        if hidden is not None:
+            self.x("UPDATE tags SET hidden=? WHERE id=? AND user_id=?", int(hidden), tid, uid)
         return self._tag(uid, tid)
 
     def delete_tag(self, uid, tid) -> bool:
@@ -596,9 +652,13 @@ class Repo:
                 p.append(f[k])
         if f.get("exclude_local_only"):
             w.append("i.local_only=0")
-        if f.get("tag"):
-            w.append("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.name=? AND t.user_id=i.user_id)")
-            p.append(f["tag"])
+        names = list(dict.fromkeys([*([f["tag"]] if f.get("tag") else []), *(f.get("tags") or [])]))
+        if names:  # a tag also matches its descendants ("a" matches "a/b"); match=all needs every tag, any needs one
+            one = ("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.user_id=i.user_id "
+                   "AND (t.name=? OR substr(t.name,1,?)=?))")
+            for n in names:
+                p += [n, len(n) + 1, n + "/"]
+            w.append("(" + (" AND " if f.get("match") == "all" else " OR ").join([one] * len(names)) + ")")
         if f.get("no_tag"):  # no user-applied tags (automatic #web/#note etc. don't count)
             w.append("NOT EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id AND it.auto=0)")
         if f.get("start"):

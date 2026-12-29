@@ -103,13 +103,15 @@ async def create_item(request: Request, sync: bool = False, p: Principal = Depen
 
 # ---------- list / search ----------
 @router.get("/items")
-def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
+def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(default=[]),
+               match: str = Query("any", pattern="^(any|all)$"), no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
                archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
                date: str | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
-    f = dict(tag=tag.lower().lstrip("#") if tag else None, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
+    tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
+    f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
              trash=trash, kind=kind, source=source)
     if start or end:  # explicit range wins over a date phrase
         try:

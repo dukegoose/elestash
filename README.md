@@ -29,6 +29,9 @@ ELESTASH_DATA_DIR=./data uv run python -m backend.main   # port 27246
 ## Features
 
 - **Capture**: `POST /api/v1/capture` (JSON or multipart) from web, PWA, iOS Shortcut, email, Telegram, Slack. Returns `201` immediately; transcription, link previews, PDF text and embeddings run in a background queue (`processing_status`: pending → processing → ready/partial/error). Add `?sync=true` to wait.
+- **Nested tags**: write `#project/web` to nest a tag (up to 5 levels); the parent is created for you. Filtering by a parent includes its subtags. In the sidebar, edit mode lets you rename; renaming a parent renames its subtags. API: `PATCH /api/v1/tags/{id}` with `parent_id` (null to un-nest); cycles are rejected.
+- **Hide tags**: double-click/double-tap a tag, press `H` on a focused tag, or use the eye button (edit mode) or **Hide tag** when a tag is selected. Hidden tags leave the tag bar and card chips but still apply to items, filter and search; **Show hidden** reveals them.
+- **Multi-tag filter**: turn on **Select several tags** (or Shift/Ctrl-click), pick tags, then choose **Any** or **All**. API: `GET /api/v1/items?tags=a,b&match=any|all` (`tag=` still works).
 - **Auto-tags**: `#web #shortcut #email #telegram #slack` (source), `#note #link #checklist #image #voice #video #file` (type), `#youtube #tiktok #instagram` (domain), plus your own `#hashtags`. Lines starting with `- ` become a checklist.
 - **Search**: SQLite FTS5 + local ONNX embeddings (`BAAI/bge-small-en-v1.5`) fused with Reciprocal Rank Fusion. Date phrases work inside queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
 - **Media**: faster-whisper transcription, yt-dlp video links (captions first, then audio → whisper; falls back to URL + `#needs-media`), PDF/text extraction, readable article archiving.

@@ -129,7 +129,8 @@ export function matchType(it: Item, q: string) {
   return t.every((w) => hay.includes(w)) ? "Exact" : "Semantic";
 }
 
-export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag }: {
+export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hiddenTags }: {
+  hiddenTags?: Set<string>;
   item: Item; q: string; compact: boolean; onTag: (n: string) => void; onOpen: () => void; onChange: (i: Item) => void; onGone: () => void;
 }) {
   const toast = useToast();
@@ -197,7 +198,7 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag }: 
       {compact && item.kind === "checklist" && <p className="tnum text-xs text-mute">{item.checklist.filter((c) => c.done).length}/{item.checklist.length} done</p>}
       {(item.tags.length > 0) && (
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {[...manual, ...auto].map((t) => <TagChip key={t.name} t={t} onClick={() => onTag(t.name)} />)}
+          {[...manual, ...auto].filter((t) => !hiddenTags?.has(t.name)).map((t) => <TagChip key={t.name} t={t} onClick={() => onTag(t.name)} />)}
         </div>
       )}
     </article>

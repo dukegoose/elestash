@@ -8,7 +8,7 @@ export type Item = {
   meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null;
   tags: Tag[]; assets: Asset[]; checklist: Check[];
 };
-export type TagInfo = { id: number; name: string; color: string; count: number };
+export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number };
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
@@ -50,7 +50,7 @@ const qs = (o: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Filter = { kind?: string; source?: string; tag?: string; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; start?: string; end?: string };
+export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; start?: string; end?: string };
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
@@ -90,7 +90,7 @@ export const api = {
 
   tags: () => get<{ tags: TagInfo[] }>("/api/v1/tags").then((r) => r.tags),
   createTag: (name: string, color?: string) => req<TagInfo>("POST", "/api/v1/tags", { name, color }),
-  updateTag: (id: number, b: { name?: string; color?: string }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),
+  updateTag: (id: number, b: { name?: string; color?: string; hidden?: boolean; parent_id?: number | null }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),
   deleteTag: (id: number) => req("DELETE", `/api/v1/tags/${id}`),
 
   reminders: (when: "upcoming" | "past") => get<{ reminders: Reminder[] }>(`/api/v1/reminders?when=${when}`).then((r) => r.reminders),

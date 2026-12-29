@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, Bell, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
+import { Archive, Bell, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
 import { api, type Filter, type Item, type TagInfo } from "./api";
 import { Auth } from "./Auth";
 import { ItemCard } from "./Card";
@@ -45,7 +45,7 @@ export function App() {
 
 function Shell({ onLogout }: { onLogout: () => void }) {
   const toast = useToast(), desktop = useDesktop();
-  const [view, setView] = useState<View>("all"), [tag, setTag] = useState(""), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
+  const [view, setView] = useState<View>("all"), [sel, setSel] = useState<string[]>([]), [match, setMatch] = useState<"any" | "all">("any"), [multi, setMulti] = useState(false), [showHidden, setShowHidden] = useState(false), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
   const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
   const [density, setDensityL] = useLocal("density", "normal");
   const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true), [more, setMore] = useState(false);
@@ -70,7 +70,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); }, []);
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
   const badRange = !!start && !!end && end < start;
-  const filter: Filter = { kind, source, tag, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
+  const tag = sel.join(","); // stable dependency key
+  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
   const isFeed = !["reminders", "ask", "settings"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
@@ -81,7 +82,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
       .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();
-  }, [view, tag, kind, source, start, end, badRange, dq]);
+  }, [view, tag, match, kind, source, start, end, badRange, dq]);
   const loadMore = () => {
     ctl.current?.abort();
     const c = ctl.current = new AbortController();
@@ -130,18 +131,24 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     return () => { window.removeEventListener("dragenter", enter); window.removeEventListener("dragleave", leave); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
   }, []);
 
-  const go = (v: View) => { setView(v); setTag(""); setOpen(null); };
+  const pick = (n: string, add = multi) => setSel((p) => (add ? (p.includes(n) ? p.filter((x) => x !== n) : [...p, n]) : [n]));
+  const toggleHide = (t: TagInfo) => api.updateTag(t.id, { hidden: !t.hidden }).then(loadTags).catch((e) => toast({ msg: errMsg(e) }));
+  const hiddenSet = new Set(tags.filter((t) => t.hidden).map((t) => t.name));
+  const treeTags = [...tags].sort((a, b) => (a.name.replace(/\//g, "\0") < b.name.replace(/\//g, "\0") ? -1 : 1));
+  const barTags = treeTags.filter((t) => showHidden || !t.hidden || sel.includes(t.name));
+  const hasHidden = tags.some((t) => t.hidden);
+  const go = (v: View) => { setView(v); setSel([]); setOpen(null); };
   const upd = (it: Item) => setItems((p) => p.map((x) => (x.id === it.id ? it : x)));
   const gone = (id: number) => { setItems((p) => p.filter((x) => x.id !== id)); loadTags(); };
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
 
   const shown = sort === "old" ? [...items].reverse() : items;
-  const title = tag ? `#${tag}` : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
+  const title = sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
-    <button key={v} aria-current={view === v && !tag} onClick={() => go(v)}
-      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !tag ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
+    <button key={v} aria-current={view === v && !sel.length} onClick={() => go(v)}
+      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !sel.length ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
       <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-white">{remCount}</span>}
     </button>
   );
@@ -169,17 +176,13 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             Hashtags
             <span>
               <button className="icon-btn !h-6 !w-6" aria-label="Edit tags" aria-pressed={editTags} onClick={() => setEditTags(!editTags)}><Pencil size={13} /></button>
+              <button className="icon-btn !h-6 !w-6" aria-label="Select several tags" title="Select several tags" aria-pressed={multi} onClick={() => setMulti(!multi)}><ListChecks size={13} /></button>
+              {hasHidden && <button className="icon-btn !h-6 !w-6" aria-label="Show hidden tags" title="Show hidden tags" aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)}><Eye size={13} /></button>}
               <NewTag onDone={loadTags} />
             </span>
           </div>
-          {tags.map((t) => editTags ? <TagEditor key={t.id} t={t} onDone={() => { loadTags(); load(); }} />
-            : (
-              <button key={t.id} onClick={() => { setView("all"); setTag(t.name); }}
-                className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-3 text-[15px] ${tag === t.name ? "bg-sunk font-medium" : "hover:bg-sunk"}`}>
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: t.color }} /><span className="truncate">{t.name}</span>
-                <span className="tnum ml-auto text-xs text-mute">{t.count}</span>
-              </button>
-            ))}
+                    {(editTags ? treeTags : barTags).map((t) => editTags ? <TagEditor key={t.id} t={t} onHide={() => toggleHide(t)} onDone={() => { loadTags(); load(); }} />
+            : <TagRow key={t.id} t={t} on={sel.includes(t.name)} onPick={(add) => { setView("all"); pick(t.name, add); }} onHide={() => toggleHide(t)} />)}
         </nav>
         <div className="space-y-2 border-t border-line p-3">
           {navBtn("settings", "Settings", Settings)}
@@ -200,8 +203,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <div className="hide-scroll flex items-center gap-2 overflow-x-auto text-sm">
                 {!desktop && (
                   <>
-                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !tag} onClick={() => go(v)}>{l}</Chip>)}
-                    {tags.map((t) => <Chip key={t.id} on={tag === t.name} onClick={() => { setView("all"); setTag(t.name); }}>#{t.name}</Chip>)}
+                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !sel.length} onClick={() => go(v)}>{l}</Chip>)}
+                    {barTags.map((t) => <Chip key={t.id} on={sel.includes(t.name)} dim={!!t.hidden} onClick={() => { setView("all"); pick(t.name, multi); }}>#{t.name}</Chip>)}
+                    <Chip on={multi} onClick={() => setMulti(!multi)}>Select several</Chip>
+                    {hasHidden && <Chip on={showHidden} onClick={() => setShowHidden(!showHidden)}>Show hidden</Chip>}
                     <span className="mx-1 h-5 w-px shrink-0 bg-line" />
                   </>
                 )}
@@ -227,14 +232,25 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             {view === "settings" && <SettingsView density={density} setDensity={setDensity} />}
             {isFeed && (
               <>
-                {tag && <p className="px-1 text-sm text-mute">Filtering by #{tag} <button className="ml-1 text-accent" onClick={() => setTag("")}>Clear</button></p>}
+                {sel.length > 0 && (
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm text-mute">
+                    Filtering by {sel.map((x) => `#${x}`).join(", ")}
+                    {sel.length > 1 && (
+                      <span role="group" aria-label="Match mode" className="inline-flex overflow-hidden rounded-full bg-sunk">
+                        {(["any", "all"] as const).map((m) => <button key={m} aria-pressed={match === m} onClick={() => setMatch(m)} className={`min-h-8 px-3 ${match === m ? "bg-accent text-white" : ""}`}>{m === "any" ? "Any" : "All"}</button>)}
+                      </span>
+                    )}
+                    {sel.length === 1 && tags.find((t) => t.name === sel[0]) && (() => { const t = tags.find((x) => x.name === sel[0])!; return <button className="min-h-8 text-accent" onClick={() => toggleHide(t)}>{t.hidden ? "Unhide tag" : "Hide tag"}</button>; })()}
+                    <button className="min-h-8 text-accent" onClick={() => setSel([])}>Clear</button>
+                  </p>
+                )}
                 {shown.map((it) => (
                   <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} onOpen={() => setOpen(it.id)} onChange={upd}
-                    onGone={() => gone(it.id)} onTag={(n) => { setView("all"); setTag(n); }} />
+                    hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
                 ))}
                 {!loading && !items.length && (
                   <div className="py-16 text-center text-mute">
-                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Stash something above." : "Nothing here."}
+                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !sel.length ? "Your library is empty. Stash something above." : "Nothing here."}
                   </div>
                 )}
                 {more && <button className="btn mx-auto my-3 block text-sm text-accent" onClick={loadMore}>Load more</button>}
@@ -278,8 +294,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-const Chip = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
-  <button onClick={onClick} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-white" : "bg-sunk"}`}>{children}</button>
+const Chip = ({ on, onClick, children, dim }: { on: boolean; onClick: () => void; children: React.ReactNode; dim?: boolean }) => (
+  <button onClick={onClick} aria-pressed={on} className={`min-h-9 shrink-0 rounded-full px-3 ${on ? "bg-accent text-white" : "bg-sunk"} ${dim ? "opacity-60" : ""}`}>{children}</button>
 );
 const Select = ({ label, value, set, opts }: { label: string; value: string; set: (v: string) => void; opts: string[] }) => (
   <select aria-label={`Filter by ${label.toLowerCase()}`} value={value} onChange={(e) => set(e.target.value)}
@@ -331,7 +347,23 @@ function NewTag({ onDone }: { onDone: () => void }) {
   );
 }
 
-function TagEditor({ t, onDone }: { t: TagInfo; onDone: () => void }) {
+/** One tree row. Double-click / double-tap, or the H key while focused, hides (or unhides) the tag; the eye button does the same. */
+function TagRow({ t, on, onPick, onHide }: { t: TagInfo; on: boolean; onPick: (add?: boolean) => void; onHide: () => void }) {
+  const depth = t.name.split("/").length - 1, leaf = t.name.split("/").pop();
+  return (
+    <div className={`group flex items-center rounded-lg ${on ? "bg-sunk font-medium" : "hover:bg-sunk"} ${t.hidden ? "opacity-60" : ""}`} style={{ paddingLeft: depth * 14 }}>
+      <button aria-pressed={on} title={`${t.name} (double-click or press H to ${t.hidden ? "unhide" : "hide"})`} onClick={(e) => onPick(e.shiftKey || e.metaKey || e.ctrlKey || undefined)} onDoubleClick={onHide}
+        onKeyDown={(e) => e.key.toLowerCase() === "h" && !e.metaKey && !e.ctrlKey && !e.altKey && (e.preventDefault(), onHide())}
+        className="flex min-h-9 min-w-0 flex-1 touch-manipulation items-center gap-2 px-3 text-left text-[15px]">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: t.color }} /><span className="truncate">{leaf}</span>
+        {!!t.hidden && <EyeOff size={12} className="shrink-0 text-mute" />}
+        <span className="tnum ml-auto text-xs text-mute">{t.count}</span>
+      </button>
+    </div>
+  );
+}
+
+function TagEditor({ t, onDone, onHide }: { t: TagInfo; onDone: () => void; onHide: () => void }) {
   const toast = useToast();
   const [name, setName] = useState(t.name);
   const go = (p: Promise<unknown>) => p.then(onDone).catch((e) => toast({ msg: errMsg(e) }));
@@ -341,6 +373,7 @@ function TagEditor({ t, onDone }: { t: TagInfo; onDone: () => void }) {
         onBlur={(e) => e.target.value !== t.color && go(api.updateTag(t.id, { color: e.target.value }))} />
       <input className="min-w-0 flex-1 rounded-md bg-sunk px-2 py-1 text-sm outline-none" aria-label={`Rename ${t.name}`} value={name} onChange={(e) => setName(e.target.value)}
         onBlur={() => name && name !== t.name && go(api.updateTag(t.id, { name: name.toLowerCase() }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      <button className="icon-btn !h-7 !w-7" aria-label={t.hidden ? `Unhide tag ${t.name}` : `Hide tag ${t.name}`} onClick={onHide}>{t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
       <button className="icon-btn !h-7 !w-7" aria-label={`Delete tag ${t.name}`} onClick={() => confirm(`Delete #${t.name}? Items are kept.`) && go(api.deleteTag(t.id))}><Trash2 size={14} /></button>
     </div>
   );
