@@ -21,6 +21,7 @@ export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
   theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean; chat_enabled: { telegram: boolean; slack: boolean };
   default_reminder_time: string; delivery_channels: string[] | null;
+  digest_enabled: boolean; digest_hour: number; digest_channel: string;
   connectors?: { imap: Record<string, any>; telegram: Record<string, any>; slack: Record<string, any>; ai: Record<string, any> }; // administrator only
 };
 
@@ -115,8 +116,10 @@ export const api = {
   reminderAction: (id: number, a: "complete" | "dismiss") => req<Reminder>("POST", `/api/v1/reminders/${id}/${a}`),
   deleteReminder: (id: number) => req("DELETE", `/api/v1/reminders/${id}`),
 
+  pushKey: () => get<{ key: string }>("/api/v1/push/vapid").then((r) => r.key),
+  pushSubscribe: (b: PushSubscriptionJSON) => req<{ id: number }>("POST", "/api/v1/push/subscriptions", b),
   settings: () => get<Settings>("/api/v1/settings"),
-  putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
+  putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
   putConnector: (name: string, b: Record<string, any>) => req<Record<string, any>>("PUT", `/api/v1/settings/connectors/${name}`, b),
   testAI: () => req<{ ok: boolean }>("POST", "/api/v1/settings/test-ai"),
   ask: (question: string) => req<{ answer: string; cited_item_ids: number[]; context_item_ids: number[] }>("POST", "/api/v1/ai/ask", { question }),

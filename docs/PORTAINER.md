@@ -157,3 +157,12 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 - **Slack does not answer**: check Settings → Slack App is Enabled with both tokens saved, and that the app manifest was applied (Socket Mode on, `message.im` event, the three bot scopes). Then look at **Containers → elestash → Logs** for "slack connection failed". If a person's DMs are ignored they have not paired yet.
 - **"Too many attempts" when pairing**: wait about 10 minutes, then create a fresh code.
 - **Page does not load**: check the container is running and nothing else uses port 27246.
+
+## Lock-screen reminders (Web Push) and the morning digest
+
+- **Push needs HTTPS.** Browsers only allow service workers and push on `https://` addresses (and `localhost`). A plain LAN `http://` address will show "Enable push" greyed out. Use a reverse proxy with a certificate, Tailscale (`tailscale serve`) or a Cloudflare Tunnel, as in Part 6.
+- Push messages only say "You have a reminder". Elestash generates its own VAPID key on first use and stores the private half encrypted. Optionally set `ELESTASH_VAPID_SUBJECT` to a `mailto:` or `https:` contact for push services.
+- Push endpoints must be public `https` addresses on port 443; the server re-checks them on every send and never follows redirects.
+- Delivery falls back along your channel order (Settings → Reminders), e.g. Push → Telegram/Slack → Email → in-app.
+- **Morning digest** (Settings → Notifications): off by default, 08:00 in your timezone, sent once per day by chat or email (the other is the fallback).
+- **Email commands** ("list reminders", "cancel 3", "move 3 to tomorrow 5pm") work only for senders whose mail passes the Trusted authserv-id check; replies go only to that sender.

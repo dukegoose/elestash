@@ -196,7 +196,17 @@ def strict_sender_auth(msg, sender: str, authserv_id: str = "") -> bool:
     return False
 
 
-def _send_channel(state, ch, r, text, send_telegram, send_slack, mail) -> bool:
+def send_email(mail: dict, to: list[str], subject: str, text: str):
+    msg = EmailMessage()
+    msg["Subject"], msg["From"], msg["To"] = " ".join(subject.split())[:100], mail.get("username", ""), ", ".join(to)
+    msg.set_content(text)
+    with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
+        s.starttls()
+        s.login(mail["username"], mail["password"])
+        s.send_message(msg)
+
+
+def _send_channel(state, ch, r, text, send_telegram, send_slack, mail, subject=None) -> bool:
     maps = state.repo.mappings(r["user_id"])
     slack_ids = [x["external_id"].upper() for x in state.repo.q(  # Slack ids are stored lower-cased; the API wants upper
         "SELECT external_id FROM connector_maps WHERE user_id=? AND kind='slack' AND paused=0", r["user_id"])]
@@ -224,22 +234,19 @@ def _send_channel(state, ch, r, text, send_telegram, send_slack, mail) -> bool:
                 except Exception:
                     log.warning("slack reminder delivery failed")
             return ok
+        if ch == "push":
+            from . import webpush
+            return webpush.send_to_user(state, r["user_id"])
         if ch == "email":
             owner = state.repo.get_user(r["user_id"])
             to = [t for t in ([mail.get("notify_to")] if owner["is_admin"] else maps["email"]) if t]
             if not (mail.get("enabled") and mail.get("smtp_host") and to):
                 return False
-            msg = EmailMessage()
-            msg["Subject"], msg["From"], msg["To"] = text.replace("\r", " ").replace("\n", " "), mail.get("username", ""), ", ".join(to)
-            msg.set_content(text)
-            with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
-                s.starttls()
-                s.login(mail["username"], mail["password"])
-                s.send_message(msg)
+            send_email(mail, to, subject or text, text)
             return True
     except Exception:
         log.warning("%s reminder delivery failed", ch)
-    return False  # push has no sender yet (#46); "inapp" needs none
+    return False  # "inapp" needs no sender
 
 
 def deliver_due(state, send_telegram=None, send_slack=None) -> int:
@@ -279,6 +286,59 @@ def deliver_due(state, send_telegram=None, send_slack=None) -> int:
     return n
 
 
+def _digest_text(state, uid, tz, now_dt) -> str | None:
+    z = _zone(tz)
+    day = now_dt.astimezone(z).replace(hour=0, minute=0, second=0, microsecond=0)
+    t0, t1, y0 = (to_iso(d) for d in (day, day + timedelta(days=1), day - timedelta(days=1)))
+    rems = state.repo.q("SELECT title, due_at FROM reminders WHERE user_id=? AND status='pending' AND due_at>=? AND due_at<? ORDER BY due_at",
+                        uid, t0, t1)
+    saved = state.repo.q("SELECT title, body FROM items WHERE user_id=? AND deleted_at IS NULL AND created_at>=? AND created_at<? "
+                         "ORDER BY id DESC LIMIT 11", uid, y0, t0)
+    if not rems and not saved:
+        return None
+    out = ["☀️ Your Elestash digest"]
+    if rems:
+        out.append("Today:")
+        out += [f"• {datetime.fromisoformat(r['due_at']).astimezone(z):%H:%M} {r['title'] or 'Reminder'}" for r in rems[:15]]
+    if saved:
+        out.append("Saved yesterday:")
+        out += [f"• {(r['title'] or r['body'] or 'Untitled').strip().splitlines()[0][:80] if (r['title'] or r['body']).strip() else 'Untitled'}"
+                for r in saved[:10]]
+        if len(saved) > 10:
+            out.append("• …and more")
+    return "\n".join(out)
+
+
+def send_digests(state, send_telegram=None, send_slack=None, now_dt=None) -> int:
+    """#52: off by default. At the user's chosen local hour (caught up within 3 hours) send one digest per local day,
+    claimed atomically in kv so a restart or second tick never repeats it. Chat falls back to email and vice versa."""
+    now_dt = now_dt or datetime.now(UTC)
+    mail, n = None, 0
+    for u in state.repo.q("SELECT id FROM users WHERE disabled=0"):
+        uid, prefs = u["id"], state.repo.prefs(u["id"])
+        if not prefs.get("digest_enabled"):
+            continue
+        tz = prefs.get("timezone") or "UTC"
+        local = now_dt.astimezone(_zone(tz))
+        hour = int(prefs.get("digest_hour", 8))
+        if not hour <= local.hour < hour + 3:
+            continue
+        if not state.repo.n("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+                            f"digest:{uid}", json.dumps(local.date().isoformat())):
+            continue  # already sent today
+        text = _digest_text(state, uid, tz, now_dt)
+        if not text:
+            continue
+        from .service import connector_config
+        mail = mail or connector_config(state, "imap")
+        order = ["email", "telegram", "slack"] if prefs.get("digest_channel") == "email" else ["telegram", "slack", "email"]
+        for ch in order:
+            if _send_channel(state, ch, {"user_id": uid}, text, send_telegram, send_slack, mail, subject="Your Elestash digest"):
+                n += 1
+                break
+    return n
+
+
 async def scheduler_loop(state, interval=30):
     """Fires due reminders and purges trash older than 30 days."""
     while True:
@@ -289,6 +349,7 @@ async def scheduler_loop(state, interval=30):
             sl = state.connectors.get("slack")
             send_sl = (lambda cid, t: asyncio.run_coroutine_threadsafe(sl.send(cid, t), loop).result(20)) if sl else None
             await asyncio.to_thread(deliver_due, state, send, send_sl)
+            await asyncio.to_thread(send_digests, state, send, send_sl)
             await asyncio.to_thread(state.purge_trash)
             await asyncio.to_thread(state.repo.purge_expired_auth)
         except Exception:

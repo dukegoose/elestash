@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -144,6 +144,11 @@ WHEN NEW.parent_id IS NOT NULL AND ((SELECT item_id FROM checklist_items WHERE i
   OR (SELECT parent_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NULL)
 BEGIN SELECT RAISE(ABORT, 'sub-item must sit directly under a row of the same list'); END;
 """
+SCHEMA_V10 = """
+CREATE TABLE IF NOT EXISTS push_subscriptions(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+"""
 COLOR_NAMES = {"red": "#c0392b", "orange": "#d9730d", "yellow": "#c9a227", "green": "#2f8f5b", "teal": "#1f8a8a",
                "blue": "#2f6fd0", "purple": "#7b4fc4", "pink": "#c8467f", "gray": "#6b7280", "grey": "#6b7280"}
 COLOR_TARGETS = ("card", "text", "border")
@@ -260,6 +265,8 @@ class Repo:
                 for st in _stmts(SCHEMA_V8):
                     c.execute(st)
                 self._add_cols(V9_COLS)
+                for st in _stmts(SCHEMA_V10):
+                    c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("foreign key check failed after migration")
@@ -411,6 +418,7 @@ class Repo:
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
             self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
+            self.x("DELETE FROM kv WHERE key=?", f"digest:{uid}")
             self.x("DELETE FROM users WHERE id=?", uid)
         self._emb_drop(uid)
         return files
@@ -1098,6 +1106,21 @@ class Repo:
         """Every enabled user's due reminders (scheduler only); each row carries its owner in user_id."""
         return self.q("SELECT r.* FROM reminders r JOIN users u ON u.id=r.user_id WHERE u.disabled=0 AND r.status='pending' "
                       "AND r.due_at<=? ORDER BY r.due_at", now)
+
+    # ---- push subscriptions (#46); every method is scoped by uid ----
+    def add_push_sub(self, uid, endpoint, p256dh, auth, ua="") -> int:
+        return self.x("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,user_agent,created_at) VALUES(?,?,?,?,?,?)",
+                      uid, endpoint, p256dh, auth, ua[:200], now_iso())
+
+    def list_push_subs(self, uid):
+        return self.q("SELECT * FROM push_subscriptions WHERE user_id=? ORDER BY id", uid)
+
+    def delete_push_sub(self, uid, sid) -> bool:
+        return self.n("DELETE FROM push_subscriptions WHERE id=? AND user_id=?", sid, uid) > 0
+
+    def push_owner(self, endpoint):
+        r = self.q1("SELECT user_id FROM push_subscriptions WHERE endpoint=?", endpoint)
+        return r["user_id"] if r else None
 
     # ---- AI audit ----
     def audit_ai(self, uid, provider, action, item_ids, ok):

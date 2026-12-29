@@ -25,7 +25,7 @@ def repo(tmp_path):
 
 def test_v4_indexes_and_upgrade_from_v3(tmp_path):
     r = repo(tmp_path)
-    assert r.q1("PRAGMA user_version")["user_version"] == 9
+    assert r.q1("PRAGMA user_version")["user_version"] == 10
     assert INDEXES <= {x["name"] for x in r.q("SELECT name FROM sqlite_master WHERE type='index'")}
     iid = r.create_item(1, title="keep me")
     for n in INDEXES:

@@ -199,6 +199,29 @@ def safe_fetch(url: str, *, max_bytes: int = 5_000_000, timeout: float = 15, max
     raise SSRFError("too many redirects")
 
 
+def safe_endpoint_check(url: str):
+    """Registration-time check for a push endpoint: https, port 443, public IPs only."""
+    p = urlsplit(url)
+    if p.scheme != "https" or p.port not in (None, 443):
+        raise SSRFError("only https on port 443 is allowed")
+    check_url(url)
+
+
+def safe_post(url: str, content: bytes, headers: dict, *, timeout: float = 10, max_bytes: int = 65536,
+              transport: httpx.BaseTransport | None = None) -> httpx.Response:
+    """HTTPS-only POST with the SSRF guard: validated at call time, connection pinned to the validated IP (Host + SNI kept),
+    no redirects followed, short timeout, tiny response cap. Used for Web Push endpoints."""
+    safe_endpoint_check(url)
+    p = urlsplit(url)
+    host, ips = check_url(url)
+    ip = ips[0]
+    pinned = p._replace(netloc=f"[{ip}]" if ":" in ip else ip).geturl()
+    with httpx.Client(follow_redirects=False, timeout=timeout, transport=transport) as c:
+        with c.stream("POST", pinned, content=content, headers={**headers, "Host": p.netloc}, extensions={"sni_hostname": host}) as r:
+            body = b"".join(r.iter_bytes())[:max_bytes]
+            return httpx.Response(r.status_code, headers=r.headers, content=body, request=r.request)
+
+
 # ---------- uploads ----------
 # ext -> (kind, allowed declared MIME majors, canonical mime)
 UPLOAD_TYPES = {

@@ -341,6 +341,9 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
   const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
   useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); setRt(s.default_reminder_time); setChans(s.delivery_channels); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [dg, setDg] = useState({ on: false, hour: 8, channel: "chat" });
+  useEffect(() => { api.settings().then((s) => setDg({ on: s.digest_enabled, hour: s.digest_hour, channel: s.digest_channel })).catch(() => {}); }, []);
+  const putDigest = (n: typeof dg) => { setDg(n); api.putSettings({ digest_enabled: n.on, digest_hour: n.hour, digest_channel: n.channel }).catch((er) => toast({ msg: errMsg(er) })); };
   const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
   const [testing, setTesting] = useState(false);
   const test = async () => {
@@ -374,16 +377,26 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         </Row>
         <Row label="Delivery" hint="First that works is used; in-app is the last fallback">
           <div className="flex flex-wrap justify-end gap-x-4 gap-y-1">
-            {[["telegram", "Telegram"], ["slack", "Slack"], ["email", "Email"], ["inapp", "In-app"]].map(([k, l]) => (
+            {[["push", "Push"], ["telegram", "Telegram"], ["slack", "Slack"], ["email", "Email"], ["inapp", "In-app"]].map(([k, l]) => (
               <label key={k} className="flex min-h-9 items-center gap-1.5 text-[15px]">
                 <input type="checkbox" checked={(chans ?? ["telegram", "email"]).includes(k)} onChange={(e) => {
-                  const cur = chans ?? ["telegram", "email"], next = ["telegram", "slack", "email", "inapp"].filter((c) => (c === k ? e.target.checked : cur.includes(c)));
+                  const cur = chans ?? ["telegram", "email"], next = ["push", "telegram", "slack", "email", "inapp"].filter((c) => (c === k ? e.target.checked : cur.includes(c)));
                   setChans(next); api.putSettings({ delivery_channels: next }).catch((er) => toast({ msg: errMsg(er) }));
                 }} />{l}
               </label>
             ))}
           </div>
         </Row>
+      </Group>
+      <Group title="Notifications">
+        <PushRow />
+        <Row label="Morning digest" hint="Today's reminders and what you stashed yesterday"><Switch on={dg.on} label="Morning digest" onChange={(v) => putDigest({ ...dg, on: v })} /></Row>
+        {dg.on && <>
+          <Row label="Digest hour"><select className={field} aria-label="Digest hour" value={dg.hour} onChange={(e) => putDigest({ ...dg, hour: +e.target.value })}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}</select></Row>
+          <Row label="Digest via"><select className={field} aria-label="Digest channel" value={dg.channel} onChange={(e) => putDigest({ ...dg, channel: e.target.value })}>
+            <option value="chat">Chat (email if chat fails)</option><option value="email">Email (chat if email fails)</option></select></Row>
+        </>}
       </Group>
       <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
       {me && <Account me={me} />}
@@ -419,5 +432,33 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         extra={<button className="btn" disabled={testing} onClick={test}>{testing ? "Testing…" : "Test Connection"}</button>} />
       </>}
     </div>
+  );
+}
+
+function PushRow() {
+  const toast = useToast();
+  const ok = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window;
+  const [on, setOn] = useState(false), [busy, setBusy] = useState(false);
+  useEffect(() => { if (ok) navigator.serviceWorker.getRegistration("/sw.js").then((r) => r?.pushManager.getSubscription()).then((s) => setOn(!!s)).catch(() => {}); }, [ok]);
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      const cur = await reg.pushManager.getSubscription();
+      if (cur) { await cur.unsubscribe(); setOn(false); }
+      else {
+        if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications were not allowed in this browser");
+        const k = (await api.pushKey()).replace(/-/g, "+").replace(/_/g, "/");
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k), (c) => c.charCodeAt(0)) });
+        await api.pushSubscribe(sub.toJSON());
+        setOn(true);
+      }
+    } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  return (
+    <Row label="Lock-screen alerts" hint={ok ? "Reminders show as “You have a reminder”, with no details" : "Needs HTTPS (or localhost). See Help."}>
+      <button className="btn" disabled={!ok || busy} onClick={toggle}>{on ? "Turn off on this device" : "Enable push"}</button>
+    </Row>
   );
 }

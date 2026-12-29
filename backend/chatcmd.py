@@ -105,6 +105,39 @@ def _remind(state, uid, text: str) -> str | None:
     return _create(state, uid, pend["title"], got)
 
 
+LIST_RE = re.compile(r"^(?:list|show|what are)\s+(?:my\s+)?reminders\??$", re.I)
+CANCEL_RE = re.compile(r"^(?:cancel|delete)\s+(?:reminder\s+)?#?(\d{1,9})$", re.I)
+MOVE_RE = re.compile(r"^(?:move|reschedule)\s+(?:reminder\s+)?#?(\d{1,9})\s+to\s+(.{1,100})$", re.I)
+
+
+def _manage(state, uid, text: str) -> str | None:
+    """#50: list / cancel / move reminders. Every lookup is scoped to the caller, so other users' ids simply don't exist."""
+    if LIST_RE.match(text):
+        rows = state.repo.list_reminders(uid, True)[:20]
+        if not rows:
+            return "No upcoming reminders."
+        return "Upcoming reminders:\n" + "\n".join(
+            f"#{r['id']} {r['title'] or 'Item #' + str(r['item_id'])} — {_fmt(state, uid, r['due_at'])}"
+            + (f" (repeats {_every(r['recurrence'])})" if r["recurrence"] else "") for r in rows)
+    if m := CANCEL_RE.match(text):
+        r = state.repo.get_reminder(uid, int(m[1]))
+        if not r or r["status"] != "pending":
+            return f"No such upcoming reminder #{m[1]}."
+        state.repo.delete_reminder(uid, r["id"])
+        return f"Cancelled #{r['id']} “{r['title']}” ✓"
+    if m := MOVE_RE.match(text):
+        r = state.repo.get_reminder(uid, int(m[1]))
+        if not r or r["status"] != "pending":
+            return f"No such upcoming reminder #{m[1]}."
+        prefs = state.repo.prefs(uid)
+        due, _ = parse_when_ex(m[2], datetime.now(UTC), prefs.get("timezone") or "UTC", default_time(prefs))
+        if not due:
+            return "I couldn't read that time. Try “move 3 to tomorrow 5pm”."
+        state.repo.update_reminder(uid, r["id"], due_at=to_iso(due))
+        return f"Moved #{r['id']} to {_fmt(state, uid, to_iso(due))} ✓"
+    return None
+
+
 def _create(state, uid, title, got) -> str:
     due, rule, defaulted = got
     rid = state.repo.create_reminder(uid, title, due, recurrence=rule)
@@ -125,7 +158,7 @@ def try_command(state: AppState, uid: int, source: str, text: str, allow_reminde
     text = (text or "").strip()
     if not text:
         return None
-    if allow_reminders and (reply := _remind(state, uid, text)) is not None:
+    if allow_reminders and (reply := _manage(state, uid, text) or _remind(state, uid, text)) is not None:
         return reply
     if (reply := try_color(state, uid, text)) is not None:
         return reply
