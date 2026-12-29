@@ -7,68 +7,134 @@
 
 # Elestash
 
-Elestash is a self-hosted, local-first app for saving and searching notes, checklists, links, photos, voice, video, PDFs, email and chat messages in one library you can search by keyword **and by meaning**. Search, embeddings and transcription run on your own server; AI question answering is optional and off by default. One instance can serve a household or small team, with a private library for each person.
+Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
+
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.0-596852.svg)](#changelog)
+
+**Current version:** `0.3.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+
+![Elestash feed in the light theme](docs/screenshots/feed-light.png)
+
+## Contents
+
+- [Features](#features)
+- [Installation](#installation)
+  - [Prerequisites](#prerequisites)
+  - [Quick start with the prebuilt image](#quick-start-with-the-prebuilt-image)
+  - [Build from source](#build-from-source)
+  - [Portainer / unRaid](#portainer--unraid)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [First run and users](#first-run-and-users)
+- [Connectors](#connectors)
+- [More screenshots](#more-screenshots)
+- [Reverse proxy and HTTPS](#reverse-proxy-and-https)
+- [Backups](#backups)
+- [Upgrading](#upgrading)
+- [Security](#security)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Changelog](#changelog)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Features
 
-- **Capture** from the web app (a PWA), an iOS Shortcut, email, Telegram, Slack or the HTTP API. Capture returns immediately; transcription, link previews, PDF text and embeddings run in a background queue.
-- **Auto-tags**: source (`#web #shortcut #email #telegram #slack`), type (`#note #link #checklist #image #voice #video #file`), domain (`#youtube #tiktok #instagram`), plus your own `#hashtags`. Lines starting with `- ` become a checklist.
-- **Hybrid search**: SQLite FTS5 plus local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. Date phrases work inside queries (`today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`), and there is a custom date range filter.
-- **Media**: faster-whisper transcription, yt-dlp video links (captions first, then audio → whisper; falls back to the URL plus `#needs-media`), PDF and text extraction, readable article archiving.
-- **Reminders**: "tomorrow at 3pm", "in 2 hours", "next monday", including repeats (daily, weekdays, weekly on chosen days, or monthly). Times are computed in your timezone. A reminder with a day but no time uses your default time and is confirmed, and you can reply with a time to change it. Delivery tries your chosen channels in order (Telegram, Slack, email, Web Push, in-app), and in-app is the last fallback. In chat or email you can send `list reminders`, `cancel 3` or `move 3 to tomorrow 5pm`. Email commands run only for senders that pass the trusted mail-server check. An optional morning digest lists today's reminders and what you stashed yesterday.
-- **Tags**: nest tags by writing `#project/web` (up to 5 levels); filtering by a parent includes its subtags, and renaming a parent renames its subtags. Hide tags you rarely use; hidden tags still apply to items, filters and search. Filter by several tags at once with **Any** or **All**.
-- **Pages**: folders where one item can sit on several pages. Add `page:Reading` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
+Save notes, checklists, links, photos, voice, video, PDFs, email and chat messages in one library and search by keyword **and by meaning**. Search, embeddings and transcription run on your own server; AI question answering is optional and off by default. Each person on the same instance gets a private library.
+
+### Capture
+- **Web app**: type notes and links, paste images, or attach up to 10 files at a time. Drop files anywhere in the app to save them. The default upload limit is 100 MB per file; see [Configuration](#configuration).
+- **Supported content**: notes, checklists, links, images (JPEG, PNG, GIF, WebP, HEIC, HEIF), audio (MP3, M4A, WAV, OGG, Opus, AAC, FLAC), video (MP4, MOV, MKV, M4V, WebM), PDFs, and TXT, Markdown, CSV and JSON files.
+- **Voice notes**: record a voice memo in the capture box (HTTPS or localhost required).
+- **Options while saving**: use checklist mode, set a reminder at the same time, or mark an item **Local only**.
+- **Installable web app**: install Elestash as a progressive web app on desktop or mobile. Supported devices can share text and links to Elestash to prefill a new capture. The layout adapts to phones and supports pull to refresh.
+- **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
+- **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
+- **iOS Shortcut and HTTP API**: save from the iPhone share sheet ([iOS Shortcut guide](docs/IOS_SHORTCUT.md)) or use the `POST /api/v1/capture` API (JSON or multipart). Interactive API docs are optional.
+- **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
+
+### Browser extension
+- **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. To install it yourself, follow the [manual installation guide](extension/README.md#install-a-build-manually).
+- **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
+- **Default tags**: add default tags to every capture, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
+- **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
+- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
+
+### Search and content processing
+- **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.
+- **Filters**: filter by type, source, pinned items, archive, trash, pages, untagged items, or a custom date range. Put date phrases in queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
+- **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
+- **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
+- **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
+- **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
+- **Ask your library** (optional, off by default): ask questions in plain language and get answers with source items, using any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked **Local only** are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
+
+### Tags, pages and checklists
+- **Auto-tags**: by source (`#web #browser #shortcut #email #telegram #slack #api`), type (`#note #link #checklist #image #voice #video #file`) and domain (`#youtube #tiktok #instagram`), plus your own `#hashtags`.
+- **Nested tags**: write `#project/web` (up to 5 levels). Filtering by a parent includes its subtags, and renaming a parent renames its subtags. Create, rename, recolor and delete tags.
+- **Hidden tags and tag filters**: hide tags you rarely use; hidden tags still apply to items, filters and search. Filter by several tags at once with **Any** or **All**.
+- **Automatic filing and suggestions**: a tag's name and trigger keywords file matching new items automatically. Local embeddings also suggest tags, pages and reminders, which you can accept or ignore.
+- **Pages**: folders where one item can sit on several pages. Add `page:Reading` or `page:"Two words"` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
+- **Checklists**: lines starting with `- ` become a checklist. Check, edit, add and remove rows, and add one level of sub-items. Checked rows fold into Done. Convert between notes and checklists.
+- **Related items**: link your own items together, open a related item from either side, or unlink them.
+
+### Manage, view and customize
+- **Edit and organize**: edit titles, content and tags; pin items, mark them done, archive them, or move them to trash.
 - **Bulk cleanup**: **Select** items, then tag, archive, trash, link or move them to a page. Tag, archive and trash actions offer **Undo**.
-- **Related items**: link your own items together and open a related item from either side.
-- **Order and colors**: reorder cards by hand in List or Flex view, and give a card, its text or its border a color.
-- **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). The choice is remembered on each device.
-- **Lists**: checklist items can have one level of sub-items. From chat, `#createlist Groceries` makes a list and "add eggs to my grocery list" adds to it. Right after a stash, a follow-up message with only a `#tag`, `page:Name` or color updates that item.
-- **Suggestions**: tags can have trigger keywords, and new stashes that mention a tag name or keyword get that tag automatically. Elestash can also suggest tags and pages from similar items, using local embeddings only.
+- **Trash**: deleted items stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
+- **Order and colors**: reorder cards by hand in List or Flex view, sort newest or oldest, and give a card, its text or its border a color.
+- **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). Choose normal or compact cards. The view is remembered on each device.
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
+- **Keyboard shortcuts**: **N** starts a new capture, **Ctrl+K** or **Cmd+K** opens search, and **Ctrl+Enter** or **Cmd+Enter** stashes what you wrote.
 - **Print / PDF**: print the items matching the current filters as a Letter page, 4×6 index cards or an 80 mm receipt roll, or save them as a PDF from the browser print dialog.
 - **Help and tour**: a Help page in the sidebar, and a welcome tour on the first visit that can be replayed from Settings or Help.
-- **Trash**: deleted items stay for 30 days, then are purged with their files.
-- **Ask your library** (optional): any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked *Local only* are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
-- **Multiple users** with private libraries and an administrator who manages accounts.
 
-## Screenshots
+### Reminders and chat commands
+- **Natural-language reminders**: "tomorrow at 3pm", "in 2 hours", "next monday". Times are computed in your timezone. A reminder with a day but no time uses your default time and is confirmed, and you can reply with a time to change it.
+- **Repeating reminders**: daily, weekdays, weekly on chosen days, or monthly.
+- **Reminder management**: view upcoming and past reminders, attach reminders to items or create standalone ones, and complete, dismiss or delete them.
+- **Delivery**: tries your chosen channels in order (Telegram, Slack, email, Web Push, in-app), and in-app is the last fallback. Web Push lock-screen alerts do not show the reminder's details.
+- **Morning digest** (optional): at an hour you choose, lists today's reminders and what you stashed yesterday.
+- **Chat and email commands**: create a reminder with "remind me to call Sam tomorrow", and send `list reminders`, `cancel 3` or `move 3 to tomorrow 5pm`. Email reminder commands run only for senders that pass the trusted mail-server check.
+- **Lists and quick edits from chat**: `#createlist Groceries` makes a list and "add eggs to my grocery list" adds to it. Within 10 minutes after a stash, a follow-up message with only a `#tag`, `page:Name` or color updates that item.
 
-| Feed (light) | Feed (dark) |
-| --- | --- |
-| ![Feed, light theme](docs/screenshots/feed-light.png) | ![Feed, dark theme](docs/screenshots/feed-dark.png) |
+### Users and privacy
+- **Multiple users**: one instance serves a household or small team, and each person has a private library that nobody else, including the administrator, can read. There is no public sign-up.
+- **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
+- **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
+- **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
+- **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
 
-| Board view with several tags | Search by words or meaning |
-| --- | --- |
-| ![Board view filtered by several tags](docs/screenshots/board.png) | ![Search results for "bread recipe"](docs/screenshots/search.png) |
+### Self-hosting
+- **Docker**: use the prebuilt image with a copy-paste [Compose file](docker-compose.install.yml), [build from source](#build-from-source), or deploy on [Portainer or unRaid](docs/PORTAINER.md).
+- **Single data folder**: the SQLite database, uploads, models and secret key live in one folder for [backup and restore](#backups).
+- **Upgrades and monitoring**: database upgrades run automatically at startup, with backups before some migrations. The container runs as a non-root user and has a health check.
+- **Network**: supports HTTPS reverse proxies and tunnels, configurable trusted proxies for login rate limiting, and a custom host port.
 
-| Mobile | Settings |
-| --- | --- |
-| ![Mobile feed, dark theme](docs/screenshots/mobile.png) | ![Settings](docs/screenshots/settings.png) |
+## Installation
 
-## Requirements
+### Prerequisites
 
-- **To run**: Docker with Compose. The published image is `linux/amd64` only.
+- **To run**: Docker with Docker Compose (`docker compose`). The published image is `linux/amd64` only.
+- **Internet access**: needed to download the image and, on first use, the search and speech models.
+- **A free port**: the default is `27246`.
+- **curl** (optional): for the download and API examples below.
+- **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
 - **To develop**: Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22 and ffmpeg.
 
-## Quick start (Docker Compose, from source)
+### Quick start with the prebuilt image
+
+The image `ghcr.io/dukegoose/elestash:latest` is public and can be downloaded without signing in. Run these commands to download the [Compose file](docker-compose.install.yml) and start Elestash:
 
 ```bash
-git clone https://github.com/dukegoose/elestash.git
-cd elestash
-cp .env.example .env
-docker compose up -d --build      # http://localhost:27246
+mkdir -p ~/elestash && cd ~/elestash
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/dukegoose/elestash/main/docker-compose.install.yml
+docker compose up -d
 ```
 
-Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
+Alternatively, create a file named `docker-compose.yml` in an empty folder, paste the YAML below, and run `docker compose up -d`.
 
-## Install from the prebuilt image (Docker or Portainer)
-
-The file [`docker-compose.install.yml`](docker-compose.install.yml) uses the published image `ghcr.io/dukegoose/elestash:latest` and a named volume, so it works on any Docker host without edits. Copy it as shown, or paste the same YAML below.
-
-- **Docker:** save it as `docker-compose.yml` in an empty folder, then run `docker compose up -d` and open http://localhost:27246.
-- **Portainer:** go to **Stacks → Add stack**, give the stack a name, paste the YAML into the **Web editor**, and click **Deploy the stack**.
-
-While the image package is private, log in to `ghcr.io` first (`docker login ghcr.io` with a token that has `read:packages`), or add a ghcr.io registry in Portainer.
+**Portainer:** go to **Stacks → Add stack**, give the stack a name, paste the same YAML into the **Web editor**, and click **Deploy the stack**.
 
 ```yaml
 name: elestash
@@ -102,30 +168,180 @@ volumes:
   elestash_data:
 ```
 
-To update later, run `docker compose pull && docker compose up -d` (in Portainer, redeploy the stack with **Re-pull image** on).
+**First run:** open http://localhost:27246 (or `http://<host>:27246` for another machine) and create the administrator account right away. The password needs at least 10 characters.
 
-## Portainer / unRaid
+**Check that it is running:**
 
-[docs/PORTAINER.md](docs/PORTAINER.md) is a step-by-step guide for deploying the prebuilt image with `portainer-stack.yml`, including the data folder permissions (the container runs as user 1000), HTTPS, connectors, backups and updates.
+```bash
+curl -s http://localhost:27246/health
+```
 
-The image is published to `ghcr.io/dukegoose/elestash`. While the image package is private, Portainer needs a registry login (a GitHub token with `read:packages`); the guide explains how. If the package is made public, the image can be pulled without credentials.
+Expected output (shortened):
 
-## First run and users
+```json
+{"status": "ok", "version": "0.3.0", "extension_api_version": 1}
+```
 
-1. Open the app and create the **administrator** account on the setup screen (it appears only once; passwords need at least 10 characters).
-2. The administrator adds everyone else in **Settings → Users**. There is no public sign-up.
-3. Each person has a **private library**: items, files, tags, search, reminders, checklists, trash and Ask-your-library are scoped to the signed-in user. Another user's items answer `404`.
+Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
 
-Details:
+### Build from source
 
-- **Administrator**: can create, disable/re-enable, reset the password of, and remove users, and change server-wide settings (AI provider, email, Telegram and Slack connectors). The administrator **cannot read other people's libraries**, and the administrator account cannot be disabled or removed. Account management needs a signed-in browser session; API tokens never carry administrator rights.
-- **Everyone** can change their own password, create their own API tokens, and set their own theme and timezone. The token scope called `admin` means "full access to my own library", not server administrator.
-- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens and links; user IDs are never reused.
-- **Telegram and email**: the administrator links each sender address to one user. Messages land in that user's library; unlinked senders and disabled users are ignored. Reminders go only to the owner (by email, only to their linked address; the administrator's reminders use the configured "Admin reminders to" address).
-- **Chat pairing**: each person links their own Telegram or Slack account in **Settings → Stash from Chat** with a one-time code (8 characters, works once, expires after 10 minutes, a new code replaces the old one; only a hash is stored). A code can never take over a chat account that already belongs to someone else, and wrong guesses are rate limited per sender and for the whole server. Telegram IDs the administrator set up earlier keep working.
-- **API tokens** write into the library of the user who created them.
-- The AI provider is one server-wide setting: when enabled, each user's questions and their own matching items are sent to it.
-- `GET /health` is public and minimal (status, version, model-loaded flags); it contains no counts or user data.
+Requires Git and Docker with Compose. The included `docker-compose.yml` also sets the build platform to `linux/amd64`.
+
+```bash
+git clone https://github.com/dukegoose/elestash.git
+cd elestash
+cp .env.example .env
+docker compose up -d --build      # http://localhost:27246
+```
+
+Open http://localhost:27246 and create the administrator account. Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
+
+**Note:** both installation methods use the same project name, container name and data volume. Use only one of them on the same Docker host, unless you change these names.
+
+### Portainer / unRaid
+
+[docs/PORTAINER.md](docs/PORTAINER.md) is a step-by-step guide for deploying the prebuilt image with [`portainer-stack.yml`](portainer-stack.yml), including the data folder permissions (the container runs as user 1000), HTTPS, connectors, backups and updates.
+
+The image is published to `ghcr.io/dukegoose/elestash` and is public, so Portainer can pull it without credentials.
+
+## Usage
+
+### Save and find things in the web app
+
+**1. Save a note.** Type this into the capture box and click **Stash** (or press **Ctrl+Enter** / **Cmd+Enter**):
+
+```text
+Try the sourdough recipe this weekend #recipes page:Cooking
+```
+
+**Result:** a note tagged `#web`, `#note` and `#recipes`, filed on the **Cooking** page.
+
+**2. Create a checklist.** Enter one row per line:
+
+```text
+- Milk
+- Eggs
+- Bread
+```
+
+**Result:** a checklist with three rows that you can check off.
+
+**3. Save links and files.** Paste a URL to save a link with a preview, or drop a photo, PDF or audio file into the app. Elestash saves it immediately and processes it in the background.
+
+**4. Find it again.** Press **Ctrl+K** or **Cmd+K** and search:
+
+```text
+sourdough this week
+```
+
+**Result:** items from this week that match the words or the meaning. Select the **recipes** tag to narrow the results further.
+
+**5. Set a reminder.** Open an item and add a reminder, or send `remind me to call Sam tomorrow at 3pm` through Telegram, Slack or email once those [connectors](#connectors) are set up.
+
+### Save from your browser
+
+**1.** Install the extension ([manual installation](extension/README.md#install-a-build-manually)).
+**2.** In Elestash, open **Settings → Browser extension** and create a pairing code.
+**3.** Enter your server address and the code in the extension.
+**4.** On any web page, press **Alt+Shift+E**, add an optional note and tags, and click **Stash**.
+
+**Result:** the page appears in your library with the `#browser` tag. If the server is offline, the extension keeps the capture and sends it later. See the [browser extension guide](docs/BROWSER_EXTENSION.md).
+
+### Use the HTTP API
+
+In **Settings → API Tokens & iOS Shortcut**, create a token with **Full access** to try all examples below. A **Capture only** token is enough if you only save items. Set the token and the server address:
+
+```bash
+export ELESTASH_URL=http://localhost:27246
+export ELESTASH_TOKEN='replace-with-your-token'
+```
+
+The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
+
+**Save a note**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "Try the sourdough recipe this weekend #recipes page:Cooking", "source": "api"}'
+```
+
+```json
+{"id": 1, "title": "Try the sourdough recipe this weekend #recipes", "kind": "note", "source": "api", "processing_status": "pending", "tags": [{"name": "api", "color": "#888888", "auto": true}, {"name": "note", "color": "#888888", "auto": true}, {"name": "recipes", "color": "#888888", "auto": false}], "pages": [{"id": 1, "name": "Cooking"}]}
+```
+
+**Save a link**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"url": "https://example.com/article", "tags": ["reading"], "source": "api"}'
+```
+
+Expected output (shortened):
+
+```json
+{"id": 2, "kind": "link", "url": "https://example.com/article", "processing_status": "pending"}
+```
+
+**Save a checklist**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title": "Groceries", "text": "- Milk\n- Eggs\n- Bread", "source": "api"}'
+```
+
+**Result:** item 3, a checklist named **Groceries** with the rows **Milk**, **Eggs** and **Bread**.
+
+**Upload a file**
+
+```bash
+printf 'Discuss the garden plan.\n' > meeting.txt
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -F 'text=Meeting notes' \
+  -F 'source=api' \
+  -F 'file=@meeting.txt;type=text/plain'
+```
+
+Expected output (shortened):
+
+```json
+{"id": 4, "title": "Meeting notes", "kind": "file", "processing_status": "pending"}
+```
+
+**Search**
+
+```bash
+curl -s -G "$ELESTASH_URL/api/v1/items" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  --data-urlencode 'q=sourdough' \
+  --data-urlencode 'tag=recipes'
+```
+
+Expected output (shortened):
+
+```json
+{"items": [{"id": 1, "title": "Try the sourdough recipe this weekend #recipes", "kind": "note"}]}
+```
+
+**Create a reminder**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/reminders" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"item_id": 1, "when": "tomorrow at 3pm"}'
+```
+
+**Result:** **201 Created** and a reminder for item 1 at 3 PM tomorrow in your timezone.
+
+For mobile capture, see the [iOS Shortcut guide](docs/IOS_SHORTCUT.md).
 
 ## Configuration
 
@@ -146,9 +362,55 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges of your reverse proxy. Empty ignores forwarded headers completely. An invalid value stops startup. |
 | `ELESTASH_CLIENT_IP_HEADER` | `x-forwarded-for` | Header that carries the real client address: `x-forwarded-for` (read from the right, skipping trusted proxies) or `cf-connecting-ip`. Read only for requests from a trusted proxy. |
 | `ELESTASH_ENABLE_API_DOCS` | `false` | Serve the interactive API docs at `/api/docs` and `/api/openapi.json`. |
-| `ELESTASH_VAPID_SUBJECT` | `mailto:admin@example.com` | A `mailto:` or `https:` contact that Web Push services can use. |
+| `ELESTASH_VAPID_SUBJECT` | `mailto:admin@example.com` | `mailto:` or `https://` contact for Web Push. An empty value uses the default. |
+| `ELESTASH_ALLOW_PROXY_NETS` | empty | Comma-separated CIDR ranges that Elestash may fetch from in addition to public addresses, for example a proxy network. **Warning:** this can let Elestash reach private networks. Leave it empty unless you need it. |
+| `ELESTASH_DISABLE_BACKGROUND` | `false` | Advanced, for tests and operations: turns off the background worker, connectors and reminder scheduler. Keep `false` for normal use. |
 
 Email, Telegram, Slack and AI provider settings are configured in the web UI (Settings), not in environment variables. Models are downloaded into the data folder on first use, so the server needs internet access once.
+
+**Apply settings:** for the prebuilt image, put a value after the `:-` in the Compose file, or set the variable in a `.env` file next to it. For a build from source with Docker, edit `.env`. Then run `docker compose up -d` again. The prebuilt Compose file passes only the variables listed in it; add another entry under `environment` to pass `ELESTASH_ALLOW_PROXY_NETS`.
+
+## First run and users
+
+1. Open the app and create the **administrator** account on the setup screen (it appears only once; passwords need at least 10 characters).
+2. The administrator adds everyone else in **Settings → Users**. There is no public sign-up.
+3. Each person has a **private library**: items, files, tags, search, reminders, checklists, trash and Ask-your-library are scoped to the signed-in user. Another user's items answer `404`.
+
+Details:
+
+- **Administrator**: can create, disable/re-enable, reset the password of, and remove users, and change server-wide settings (AI provider, email, Telegram and Slack connectors). The administrator **cannot read other people's libraries**, and the administrator account cannot be disabled or removed. Account management needs a signed-in browser session; API tokens never carry administrator rights.
+- **Everyone** can change their own password, create their own API tokens, and set their own theme and timezone. The token scope called `admin` means "full access to my own library", not server administrator.
+- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens and links; user IDs are never reused.
+- **Telegram and email**: the administrator links each sender address to one user. Messages land in that user's library; unlinked senders and disabled users are ignored. Reminders go only to the owner (by email, only to their linked address; the administrator's reminders use the configured "Admin reminders to" address).
+- **Chat pairing**: each person links their own Telegram or Slack account in **Settings → Stash from Chat** with a one-time code (8 characters, works once, expires after 10 minutes, a new code replaces the old one; only a hash is stored). A code can never take over a chat account that already belongs to someone else, and wrong guesses are rate limited per sender and for the whole server. Telegram IDs the administrator set up earlier keep working.
+- **API tokens** write into the library of the user who created them.
+- The AI provider is one server-wide setting: when enabled, each user's questions and their own matching items are sent to it.
+- `GET /health` is public and minimal (status, version, model-loaded flags); it contains no counts or user data.
+
+## Connectors
+
+All connectors are off by default and are configured by the administrator in Settings. Each person links their own sender address or chat account.
+
+- **Email**: Elestash reads a dedicated mailbox over IMAP (use an app password); mail from linked addresses is saved. Optional SMTP sends reminder emails. Setup: [docs/PORTAINER.md](docs/PORTAINER.md#part-5-turn-on-the-extras-all-optional-all-off-by-default).
+- **Telegram**: message a bot you create with @BotFather. Elestash connects out, so no port forwarding is needed. Same guide.
+- **Slack**: Socket Mode (no public URL). Create the app from [docs/slack-app-manifest.yaml](docs/slack-app-manifest.yaml), then paste the bot token (`xoxb-…`) and app-level token (`xapp-…`) in Settings → Slack App. People DM the app or use the **Stash in Elestash** message shortcut. Files are downloaded only from `https://files.slack.com`, never through redirects, and are subject to the same type and size checks as uploads. Bot messages, edits and deletions are ignored.
+- **iOS Shortcut**: save from the share sheet through the HTTP API with a personal API token. See [docs/IOS_SHORTCUT.md](docs/IOS_SHORTCUT.md).
+
+The browser extension needs no administrator setup: each person connects their own browser from **Settings → Browser extension**. See [docs/BROWSER_EXTENSION.md](docs/BROWSER_EXTENSION.md).
+
+The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing.
+
+## More screenshots
+
+| Feed (dark) | Board view with several tags |
+| --- | --- |
+| ![Feed, dark theme](docs/screenshots/feed-dark.png) | ![Board view filtered by several tags](docs/screenshots/board.png) |
+
+| Search by words or meaning | Mobile |
+| --- | --- |
+| ![Search results for "bread recipe"](docs/screenshots/search.png) | ![Mobile feed, dark theme](docs/screenshots/mobile.png) |
+
+![Settings](docs/screenshots/settings.png)
 
 ## Reverse proxy and HTTPS
 
@@ -164,43 +426,47 @@ Everything for all users is in the data folder: `elestash.db`, `uploads/`, `.sec
 
 To back up, stop the container, copy the whole data folder, and start it again. To restore, stop the container, put the files back (owned by user 1000 for the image), and start it. With Docker Compose the data is in the `elestash_data` volume.
 
+**Back up the Docker volume.** Run this in the folder with your Compose file:
+
+```bash
+docker compose stop
+docker run --rm --user 0 --volumes-from elestash -v "$PWD":/backup --entrypoint sh "$(docker inspect --format '{{.Config.Image}}' elestash)" -c 'tar -czf /backup/elestash-backup.tar.gz -C /data .'
+docker compose start
+```
+
+**Result:** `elestash-backup.tar.gz` in the current folder. Keep it private, because it contains your notes and secret key.
+
+**Restore the Docker volume.** This replaces files in the volume with the same names from the backup.
+
+```bash
+docker compose stop
+docker run --rm --user 0 --volumes-from elestash -v "$PWD":/backup:ro --entrypoint sh "$(docker inspect --format '{{.Config.Image}}' elestash)" -c 'tar -xzf /backup/elestash-backup.tar.gz -C /data && chown -R 1000:1000 /data'
+docker compose start
+```
+
 ## Upgrading
 
 Back up first, then pull or rebuild and restart:
 
+**Prebuilt image:**
+
 ```bash
-git pull && docker compose up -d --build     # Compose from source
+docker compose pull && docker compose up -d
 ```
 
-For Portainer, re-pull the image and update the stack (see [docs/PORTAINER.md](docs/PORTAINER.md#updating)). Database upgrades run automatically at startup.
+**Build from source:**
+
+```bash
+git pull && docker compose up -d --build
+```
+
+For Portainer, redeploy the stack with **Re-pull image** on to update it (see [docs/PORTAINER.md](docs/PORTAINER.md#updating)). Database upgrades run automatically at startup.
 
 - A single-user install moves to the multi-user layout on first start: everything goes to the first account (which becomes the administrator). Elestash first writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat.
 - Updating a multi-user install to the version with chat pairing adds one small table and likewise writes a backup first (`elestash.db.pre-v3-<time>.bak`).
 - These backups contain all your notes; treat them like the database and delete them when you are happy.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed.
-
-## Troubleshooting
-
-- **Container unhealthy or restarting**: read the container logs. The usual cause is the next item.
-- **"Permission denied" writing `/data`**: the data folder must be owned by user 1000 (`chown -R 1000:1000 <folder>`). Docker named volumes get this right automatically.
-- **"unauthorized" or "denied" pulling the image**: while the package is private, the registry login is wrong or the token lacks `read:packages` or has expired. Building from source avoids the registry.
-- **Page does not load**: check the container is running and nothing else uses the port.
-- **Sessions do not stick over HTTPS, or login fails over plain HTTP**: `ELESTASH_COOKIE_SECURE=true` requires HTTPS.
-- **Every visitor is rate limited together**: set `ELESTASH_TRUSTED_PROXIES` as described above.
-- **Search or transcription is slow the first time**: models download on first use.
-- **Slack or Telegram does not answer**: check the connector is Enabled with its tokens saved and that the person has paired their account. "Too many attempts" when pairing: wait about 10 minutes and create a fresh code.
-
-## Connectors
-
-All connectors are off by default and are configured by the administrator in Settings. Each person links their own sender address or chat account.
-
-- **Email**: Elestash reads a dedicated mailbox over IMAP (use an app password); mail from linked addresses is saved. Optional SMTP sends reminder emails. Setup: [docs/PORTAINER.md](docs/PORTAINER.md#part-5-turn-on-the-extras-all-optional-all-off-by-default).
-- **Telegram**: message a bot you create with @BotFather. Elestash connects out, so no port forwarding is needed. Same guide.
-- **Slack**: Socket Mode (no public URL). Create the app from [docs/slack-app-manifest.yaml](docs/slack-app-manifest.yaml), then paste the bot token (`xoxb-…`) and app-level token (`xapp-…`) in Settings → Slack App. People DM the app or use the **Stash in Elestash** message shortcut. Files are downloaded only from `https://files.slack.com`, never through redirects, and are subject to the same type and size checks as uploads. Bot messages, edits and deletions are ignored.
-- **iOS Shortcut**: save from the share sheet through the HTTP API with a personal API token. See [docs/IOS_SHORTCUT.md](docs/IOS_SHORTCUT.md).
-
-The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing.
 
 ## Security
 
@@ -218,6 +484,17 @@ The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` 
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
+## Troubleshooting
+
+- **Container unhealthy or restarting**: read the container logs. The usual cause is the next item.
+- **"Permission denied" writing `/data`**: the data folder must be owned by user 1000 (`chown -R 1000:1000 <folder>`). Docker named volumes get this right automatically.
+- **"unauthorized" or "denied" pulling the image**: check the image name `ghcr.io/dukegoose/elestash:latest`. If Docker or Portainer has an old `ghcr.io` registry login, remove the outdated credentials and try again. Building from source is another option.
+- **Page does not load**: check the container is running and nothing else uses the port.
+- **Sessions do not stick over HTTPS, or login fails over plain HTTP**: `ELESTASH_COOKIE_SECURE=true` requires HTTPS.
+- **Every visitor is rate limited together**: set `ELESTASH_TRUSTED_PROXIES` as described above.
+- **Search or transcription is slow the first time**: models download on first use.
+- **Slack or Telegram does not answer**: check the connector is Enabled with its tokens saved and that the person has paired their account. "Too many attempts" when pairing: wait about 10 minutes and create a fresh code.
+
 ## Development
 
 ```bash
@@ -230,7 +507,38 @@ ELESTASH_DATA_DIR=./data uv run python -m backend.main   # http://localhost:2724
 
 Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embedder and transcriber, so they need no model downloads. CI runs the tests and the frontend build on every pull request and publishes the image only from `main`, version tags and manual runs.
 
-Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
+**Browser extension:** see [extension/README.md](extension/README.md) for its tests and builds.
+
+Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
+
+## Changelog
+
+### 0.3.0 - 2026-12-29
+
+**Browser extension**
+- Added the **Save to Elestash** browser extension for Chrome, Edge, Brave and Firefox: stash pages, selected text, links and images from the toolbar, by right-click, or with a keyboard shortcut.
+- Added an offline queue for the extension that retries automatically without creating duplicates.
+- Connect browsers with a one-time pairing code or a limited API token, and view or disconnect them in **Settings → Browser extension**.
+- Added extension tests to CI and documented installation, use and privacy.
+
+**Version**
+- Set the app version to 0.3.0 across the backend, frontend and documentation.
+
+**Web app**
+- Removed the square focus outline from the new-note text box.
+
+**Organization, views, reminders and branding**
+- Added nested and hidden tags, filtering by several tags, pages, bulk actions with undo, and links between related items.
+- Added List, Board, Calendar and Flex views, manual reordering, card colors, extra themes, font choices and printing.
+- Added checklist sub-items, chat commands, automatic filing by keyword, and local suggestions.
+- Added repeating reminders, delivery fallback across Telegram, Slack, email, Web Push and in-app, reminder commands, and an optional morning digest.
+- Added the Elestash logo, icons and color palette, and a copy-paste Compose file for Docker and Portainer.
+
+**Earlier changes**
+- Relicensed Elestash under Apache-2.0 and added public documentation.
+- Added multiple users with private libraries, Slack capture, custom date range search, trusted proxy settings and optional API docs.
+
+See the [full changelog](CHANGELOG.md) for all changes.
 
 ## Contributing
 

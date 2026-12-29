@@ -17,18 +17,7 @@ Elestash keeps everything (database, uploads, secret key) in one folder. The pro
 
 ## Part 2: Let Portainer download the image
 
-The Elestash image lives on GitHub's container registry (ghcr.io). While the image package is private, Portainer needs a registry login to download it, as described below. If the package is made public, the image can be pulled without credentials and you can skip this part.
-
-1. Sign in to GitHub. Click your picture → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
-2. Name it `portainer-elestash`, choose an expiry, and tick **only `read:packages`**. Nothing else.
-3. Click **Generate token** and copy it now. GitHub shows it only once.
-4. In Portainer, open **Registries → Add registry → Custom registry** and fill in:
-   - Name: `ghcr.io`
-   - Registry URL: `ghcr.io`
-   - Authentication: on
-   - Username: your GitHub username
-   - Password: the token you just copied
-5. Click **Add registry**.
+The Elestash image `ghcr.io/dukegoose/elestash` is public on GitHub's container registry (ghcr.io). Portainer can download it without credentials, and no registry setup is needed.
 
 ## Part 3: Create the stack
 
@@ -36,7 +25,7 @@ The Elestash image lives on GitHub's container registry (ghcr.io). While the ima
 2. Name it `elestash`. Choose **Web editor**.
 3. Open the file `portainer-stack.yml` from this repo, copy all of it, and paste it into the editor. It already points at `ghcr.io/dukegoose/elestash:latest` and at `/mnt/user/appdata/elestash`.
 4. (Optional) Under **Environment variables**, add `ELESTASH_SECRET_KEY` with a long random value. Leave it out and Elestash makes one and stores it in the data folder. Other settings (`ELESTASH_MAX_UPLOAD_MB`, `ELESTASH_WHISPER_MODEL`, …) have good defaults. To use a different host port than 27246, add `ELESTASH_HOST_PORT` here.
-5. If Portainer asks for a registry (for example "Registry" or "Use authentication when pulling"), pick the **ghcr.io** one you made in Part 2 (not needed once the package is public).
+5. No registry or authentication is needed to pull the public image.
 6. Click **Deploy the stack**.
 7. Wait a minute. In **Containers**, `elestash` should turn **running** and then **healthy**.
 
@@ -151,7 +140,7 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 
 - **Container is "unhealthy" or keeps restarting**: open **Containers → elestash → Logs** and read the last lines. Most often it is one of the two items below.
 - **"Permission denied" writing `/data`**: the folder is not owned by 1000:1000. Run `chown -R 1000:1000 /mnt/user/appdata/elestash` in the unRaid terminal, then restart the container.
-- **"unauthorized" or "denied" when pulling the image**: the registry login is wrong. Check Part 2: the username is your GitHub username, the token has `read:packages`, has not expired, and the stack uses the ghcr.io registry. Fix it under **Registries**, then deploy again.
+- **"unauthorized" or "denied" when pulling the image**: check that the image name is `ghcr.io/dukegoose/elestash:latest`. If Portainer has an old `ghcr.io` registry login, remove the outdated credentials and try again.
 - **Slack does not answer**: check Settings → Slack App is Enabled with both tokens saved, and that the app manifest was applied (Socket Mode on, `message.im` event, the three bot scopes). Then look at **Containers → elestash → Logs** for "slack connection failed". If a person's DMs are ignored they have not paired yet.
 - **"Too many attempts" when pairing**: wait about 10 minutes, then create a fresh code.
 - **Page does not load**: check the container is running and nothing else uses port 27246.
