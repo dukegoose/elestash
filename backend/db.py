@@ -351,7 +351,8 @@ class Repo:
         if not r:
             return ""
         tags = " ".join(self.manual_tags(iid))
-        return f"{r['title']}\n{r['body']}\n{r['content'][:2000]}\n{tags}".strip()
+        checks = " ".join(c["text"] for c in self.q("SELECT text FROM checklist_items WHERE item_id=?", iid))
+        return f"{r['title']}\n{r['body']}\n{checks}\n{r['content'][:2000]}\n{tags}".strip()
 
     def reindex(self, iid):
         r = self.q1("SELECT title, body, content FROM items WHERE id=?", iid)

@@ -15,11 +15,12 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-SESSION_COOKIE = "capture_session"
+SESSION_COOKIE = "elestash_session"
+LEGACY_SESSION_COOKIE = "capture_session"
 SESSION_TTL = 30 * 24 * 3600
 SCOPES = {"capture:write", "read", "admin"}
 
@@ -83,18 +84,27 @@ class RateLimiter:
 
 
 # ---------- Fernet for connector secrets ----------
-def make_fernet(secret_key: str) -> Fernet:
-    k = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"capture-app connector secrets").derive(
-        secret_key.encode()
-    )
+def _fernet(secret_key: str, info: bytes) -> Fernet:
+    k = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(secret_key.encode())
     return Fernet(base64.urlsafe_b64encode(k))
 
 
-def encrypt(f: Fernet, s: str) -> str:
+def make_fernet(secret_key: str) -> MultiFernet:
+    """Encrypts with the Elestash key; also decrypts values stored under the pre-rename HKDF info."""
+    return MultiFernet([_fernet(secret_key, b"elestash connector secrets"),
+                        _fernet(secret_key, b"capture-app connector secrets")])
+
+
+def session_cookie(request) -> str | None:
+    """Current cookie, else the pre-rename one so existing sessions keep working."""
+    return request.cookies.get(SESSION_COOKIE) or request.cookies.get(LEGACY_SESSION_COOKIE)
+
+
+def encrypt(f: Fernet | MultiFernet, s: str) -> str:
     return f.encrypt(s.encode()).decode()
 
 
-def decrypt(f: Fernet, s: str) -> str:
+def decrypt(f: Fernet | MultiFernet, s: str) -> str:
     try:
         return f.decrypt(s.encode()).decode()
     except InvalidToken:

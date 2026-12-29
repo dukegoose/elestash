@@ -69,6 +69,9 @@ export const api = {
   restore: (id: number) => req<Item>("POST", `/api/v1/items/${id}/restore`),
   purge: (id: number) => req("DELETE", `/api/v1/items/${id}/permanent`),
   toggleCheck: (id: number, cid: number) => req<Item>("POST", `/api/v1/items/${id}/checklist/${cid}/toggle`),
+  addCheck: (id: number, text: string) => req<Item>("POST", `/api/v1/items/${id}/checklist`, { text }),
+  editCheck: (id: number, cid: number, text: string) => req<Item>("PATCH", `/api/v1/items/${id}/checklist/${cid}`, { text }),
+  deleteCheck: (id: number, cid: number) => req<Item>("DELETE", `/api/v1/items/${id}/checklist/${cid}`),
   convert: (id: number, to: "note" | "checklist") => req<Item>("POST", `/api/v1/items/${id}/convert`, { to }),
 
   tags: () => get<{ tags: TagInfo[] }>("/api/v1/tags").then((r) => r.tags),

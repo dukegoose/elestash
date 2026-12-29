@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Archive, ArchiveRestore, Check, ChevronDown, FileText, Lock, Pin, RotateCcw, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronDown, FileText, Lock, Pin, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { api, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
 import { ago, bytes, errMsg, exact, host } from "./util";
@@ -70,19 +70,40 @@ export function LinkCard({ item }: { item: Item }) {
   );
 }
 
-export function Checklist({ item, onChange }: { item: Item; onChange: (i: Item) => void }) {
+export function Checklist({ item, onChange, editable }: { item: Item; onChange: (i: Item) => void; editable?: boolean }) {
   const toast = useToast();
+  const [editing, setEditing] = useState<number | null>(null), [draft, setDraft] = useState(""), [adding, setAdding] = useState("");
   const open = item.checklist.filter((c) => !c.done), done = item.checklist.filter((c) => c.done);
-  const toggle = (cid: number) => api.toggleCheck(item.id, cid).then(onChange).catch((e) => toast({ msg: errMsg(e) }));
+  const run = (p: Promise<Item>) => p.then(onChange).catch((e) => toast({ msg: errMsg(e) }));
+  const toggle = (cid: number) => run(api.toggleCheck(item.id, cid));
+  const save = (c: (typeof open)[0]) => {
+    const t = draft.trim(); setEditing(null);
+    if (t && t !== c.text) run(api.editCheck(item.id, c.id, t));
+  };
+  const add = () => { const t = adding.trim(); if (t) { setAdding(""); run(api.addCheck(item.id, t)); } };
   const row = (c: (typeof open)[0]) => (
-    <label key={c.id} className="flex min-h-9 cursor-pointer items-center gap-3 py-0.5" onClick={(e) => e.stopPropagation()}>
-      <input type="checkbox" checked={c.done} onChange={() => toggle(c.id)} className="h-5 w-5 accent-[var(--accent)]" />
-      <span className={c.done ? "text-mute line-through" : ""}>{c.text}</span>
-    </label>
+    <div key={c.id} className="flex min-h-11 items-center gap-3 py-0.5" onClick={(e) => e.stopPropagation()}>
+      <input type="checkbox" checked={c.done} onChange={() => toggle(c.id)} aria-label={`Mark "${c.text}" ${c.done ? "not done" : "done"}`} className="h-5 w-5 shrink-0 cursor-pointer accent-[var(--accent)]" />
+      {editable && editing === c.id ? (
+        <input autoFocus className="input !min-h-9 flex-1 !py-1" aria-label="Edit row" value={draft} maxLength={1000} onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => save(c)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); else if (e.key === "Escape") { e.stopPropagation(); setEditing(null); } }} />
+      ) : editable ? (
+        <button className={`min-w-0 flex-1 break-words text-left ${c.done ? "text-mute line-through" : ""}`} title="Edit" onClick={() => { setEditing(c.id); setDraft(c.text); }}>{c.text}</button>
+      ) : (
+        <span className={`flex-1 ${c.done ? "text-mute line-through" : ""}`}>{c.text}</span>
+      )}
+      {editable && <button className="icon-btn !h-11 !w-11 shrink-0" aria-label={`Remove "${c.text}"`} title="Remove" onMouseDown={(e) => e.preventDefault()} onClick={() => run(api.deleteCheck(item.id, c.id))}><X size={16} /></button>}
+    </div>
   );
   return (
     <div className="mt-1">
       {open.map(row)}
+      {editable && (
+        <form className="mt-1 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
+          <input className="input !min-h-10 flex-1" aria-label="New row" placeholder="Add an item…" value={adding} maxLength={1000} onChange={(e) => setAdding(e.target.value)} />
+          <button type="submit" className="btn !min-h-10" disabled={!adding.trim()}><Plus size={15} />Add</button>
+        </form>
+      )}
       {done.length > 0 && (
         <details onClick={(e) => e.stopPropagation()}>
           <summary className="flex cursor-pointer items-center gap-1 py-1 text-sm text-mute"><ChevronDown size={14} />{done.length} done</summary>

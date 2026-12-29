@@ -1,78 +1,110 @@
-# Deploy on unRaid with Portainer
+# Install Elestash on unRaid with Portainer
 
-## 1. Prepare storage (unRaid)
+No coding needed. You will use the unRaid web page, GitHub, and Portainer's web page. Allow about 20 minutes.
 
-```bash
-mkdir -p /mnt/user/appdata/elestash
-chown -R 1000:1000 /mnt/user/appdata/elestash     # container runs as uid 1000 (user `elestash`)
-```
+## Part 1: Make a folder for your data
 
-## 2. Create the stack
+Elestash keeps everything (database, uploads, secret key) in one folder. The program inside the container runs as **user 1000**, and it cannot save anything unless that user owns the folder.
 
-**Option A – Git (recommended; Portainer builds the image).** Stacks → Add stack → *Repository*: your repo URL, compose path `portainer-stack.yml`.
+1. Open the unRaid web page and go to **Tools → Terminal** (or open an SSH session).
+2. Paste these two lines, one at a time, pressing Enter after each:
+   ```
+   mkdir -p /mnt/user/appdata/elestash
+   chown -R 1000:1000 /mnt/user/appdata/elestash
+   ```
+   - No terminal? Create the folder `elestash` inside the `appdata` share (Shares tab, or Dynamix File Manager). Then, in Krusader or Dynamix File Manager, set the **owner to 1000 and group to 1000** (the "chown" / permissions option) on that folder, including everything inside it. If the tool has a permissions (chmod) option too, `755` is fine.
+3. Check it: `ls -ld /mnt/user/appdata/elestash` should show `1000 1000`.
 
-**Option B – Web editor.** Build and push the image first (`docker build -t <registry>/elestash:latest . && docker push …`), then Stacks → Add stack → *Web editor*, paste `portainer-stack.yml`, delete the `build:` block and set `image:` to your tag.
+## Part 2: Let Portainer download the private image
 
-In the file, comment out `- elestash_data:/data` and enable `- /mnt/user/appdata/elestash:/data` for an unRaid-visible bind mount.
+The Elestash image lives on GitHub (ghcr.io) and is **private**, so Portainer needs a key to download it.
 
-Under *Environment variables* optionally set `ELESTASH_SECRET_KEY` (leave blank to auto-generate; stored in `/data/.secret_key`), `ELESTASH_WHISPER_MODEL`, `ELESTASH_MAX_UPLOAD_MB`. See `.env.example` for all of them.
+1. Sign in to GitHub. Click your picture → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
+2. Name it `portainer-elestash`, choose an expiry, and tick **only `read:packages`**. Nothing else.
+3. Click **Generate token** and copy it now. GitHub shows it only once.
+4. In Portainer, open **Registries → Add registry → Custom registry** and fill in:
+   - Name: `ghcr.io`
+   - Registry URL: `ghcr.io`
+   - Authentication: on
+   - Username: your GitHub username
+   - Password: the token you just copied
+5. Click **Add registry**.
 
-Deploy. The first search/transcription downloads the embedding (~130 MB) and Whisper models into `/data/models` (needs internet once).
+## Part 3: Create the stack
 
-## 3. First admin account
+1. In Portainer, pick your unRaid environment, then **Stacks → Add stack**.
+2. Name it `elestash`. Choose **Web editor**.
+3. Open the file `portainer-stack.yml` from this repo, copy all of it, and paste it into the editor. It already points at `ghcr.io/dukegoose/elestash:latest` and at `/mnt/user/appdata/elestash`.
+4. (Optional) Under **Environment variables**, add `ELESTASH_SECRET_KEY` with a long random value. Leave it out and Elestash makes one and stores it in the data folder. Other settings (`ELESTASH_MAX_UPLOAD_MB`, `ELESTASH_WHISPER_MODEL`, …) have good defaults.
+5. If Portainer asks for a registry (for example "Registry" or "Use authentication when pulling"), pick the **ghcr.io** one you made in Part 2.
+6. Click **Deploy the stack**.
+7. Wait a minute. In **Containers**, `elestash` should turn **running** and then **healthy**.
 
-Open `http://<unraid-ip>:8787`. Until the web UI ships, use the API docs at `/api/docs`, or:
+The first time you search or transcribe, Elestash downloads its search and speech models (about 130 MB and more) into the data folder. The server needs internet for that once.
 
-```bash
-curl -X POST http://<unraid-ip>:8787/api/v1/auth/setup -H 'Content-Type: application/json' \
-  -d '{"username":"you","password":"at-least-10-characters"}'
-```
+## Part 4: Create your account
 
-Setup only works while no user exists. Afterwards `GET /api/v1/auth/setup-status` returns `{"setup_required": false}`.
+1. In a browser, open `http://<unraid-ip>:8787` (for example `http://192.168.1.50:8787`).
+2. The first-run screen asks you to create the admin account. Choose a username and a password of at least 10 characters.
+3. That screen only appears once. After this, everyone has to sign in.
 
-## 4. HTTPS (required for iOS Shortcuts away from home; set `ELESTASH_COOKIE_SECURE=true` afterwards)
+## Part 5: Turn on the extras (all optional, all off by default)
 
-- **Cloudflare Tunnel**: add the `cloudflared` container; public hostname → `http://elestash:8787` (same Docker network). Put Cloudflare Access in front if you like.
-- **Tailscale**: `tailscale serve --bg 8787` on the unRaid host (or `tailscale funnel` only if you really want it public). Reach it at `https://<host>.<tailnet>.ts.net`.
-- **Nginx Proxy Manager**: Proxy Host → forward to `<unraid-ip>:8787`, enable SSL (Let's Encrypt), turn on *Websockets* and *Block common exploits*, and raise *client_max_body_size* (Advanced: `client_max_body_size 110m;`) to match `ELESTASH_MAX_UPLOAD_MB`.
+Open **Settings** in Elestash. Each section has an **Enabled** switch and a **Save** button. Passwords and keys are stored encrypted and never shown again (you will see "saved").
 
-Do not expose port 8787 directly to the internet without TLS.
+**Email Intake** (save things by emailing them). Use a mailbox just for this, with an *app password*, not your main password.
+1. Turn **Enabled** on.
+2. IMAP host and Port: from your email provider (for example `imap.gmail.com`, `993`).
+3. Username and Password: the mailbox login (the app password).
+4. Folder: `INBOX` is normal.
+5. Allowed senders: the email addresses you will send from, separated by commas. Mail from anyone else is ignored.
+6. Only if you want reminders by email: fill in SMTP host, SMTP port and "Send reminders to".
+7. Click **Save**.
 
-## 5. Connectors (all off by default)
+**Telegram Bot** (save things by messaging a bot).
+1. In Telegram, message **@BotFather**, send `/newbot`, follow the steps, and copy the bot token.
+2. Message **@userinfobot** to get your numeric user ID.
+3. In Settings, turn **Enabled** on, paste the **Bot token**, and put your ID in **Allowed user IDs** (several IDs: separate with commas).
+4. Switch **Reply on save** on if you want the bot to answer "saved".
+5. Click **Save**. No port forwarding is needed. Anyone not on the list is ignored.
 
-Configure via `PUT /api/v1/settings/connectors/{imap|telegram|ai}` (secrets are encrypted; reading settings only reports `*_set: true`). Send an empty secret to keep the stored one.
+**AI Provider** (lets you ask questions about your library).
+1. Turn **Enabled** on.
+2. **Base URL** and **Model**: for OpenAI use `https://api.openai.com/v1` and a model such as `gpt-4o-mini`. For Ollama on your network use `http://<host>:11434/v1` and a model you have pulled (for example `llama3.1`).
+3. **API key**: your key (leave blank for Ollama).
+4. Click **Save**, then **Test Connection**.
 
-**IMAP email intake** – use a dedicated mailbox and an app password:
+Items you mark **Local only** are never sent to the AI provider.
 
-```bash
-curl -X PUT $URL/api/v1/settings/connectors/imap -H 'Content-Type: application/json' -b cookies.txt -d '{
- "enabled":true,"host":"imap.example.com","port":993,"username":"elestash@example.com","password":"APP-PASSWORD",
- "allowed_senders":["you@example.com"],"poll_seconds":120}'
-```
+## Part 6: HTTPS (do this if you will use it away from home)
 
-Only allowlisted senders are captured (mail failing SPF/DKIM/DMARC per the `Authentication-Results` header is rejected). Subject → title, signatures and quoted replies are stripped, each attachment becomes a linked item, tag `#email`. Optional email reminders: also set `smtp_host`, `smtp_port`, `notify_to`.
+Do not expose port 8787 directly to the internet. Pick one:
+- **Cloudflare Tunnel**: run the `cloudflared` container on the same Docker network and point a public hostname at `http://elestash:8787`.
+- **Tailscale**: install it on the unRaid server, then run `tailscale serve --bg 8787`. You get a private `https://…ts.net` address.
+- **Nginx Proxy Manager**: add a Proxy Host that forwards to `<unraid-ip>:8787`, turn on SSL (Let's Encrypt), and under Advanced add `client_max_body_size 110m;` so uploads work.
 
-**Telegram** – create a bot with @BotFather, find your numeric user id (e.g. via @userinfobot):
+Once HTTPS works, edit the stack and set the environment variable `ELESTASH_COOKIE_SECURE` to `true`, then update the stack.
 
-```bash
-curl -X PUT $URL/api/v1/settings/connectors/telegram -H 'Content-Type: application/json' -b cookies.txt \
- -d '{"enabled":true,"bot_token":"123456:ABC...","allowed_user_ids":[123456789],"confirm":true}'
-```
+## Backups
 
-The bot only makes outbound requests (long-polling), so no port forwarding or webhook is needed. Everyone not on the allowlist is silently ignored. Commands: `/start`, `/stop` (pause saving), `/help`.
+Everything is in `/mnt/user/appdata/elestash` (`elestash.db`, `uploads/`, `.secret_key`, `models/`). Older installs may have `capture.db` instead of `elestash.db`; Elestash keeps using it. Keep `.secret_key`: without it the saved email, Telegram and AI secrets cannot be read.
 
-**AI (optional)** – any OpenAI-compatible server. Local Ollama: `base_url` `http://<host>:11434/v1`, model `llama3.1`, blank `api_key`. Hosted: `https://api.openai.com/v1` + key. Then `POST /api/v1/settings/test-ai` and use `POST /api/v1/ai/ask {"question": "..."}`. Mark sensitive items `local_only: true` and they are never sent to any provider.
+1. In Portainer, stop the `elestash` container.
+2. Copy the whole folder somewhere safe (or use unRaid's Appdata Backup plugin). You can skip `models/`.
+3. Start the container again.
 
-## 6. Backup, restore, upgrade
+To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt/user/appdata/elestash`, and start it.
 
-Everything lives in `/data` (`capture.db`, `uploads/`, `.secret_key`, `models/`).
+## Updating
 
-```bash
-docker stop elestash
-tar czf elestash-backup-$(date +%F).tgz -C /mnt/user/appdata/elestash --exclude=models .
-docker start elestash
-```
+1. Make a backup first.
+2. In Portainer open **Stacks → elestash → Editor**.
+3. Turn on **Re-pull image** (wording varies) and click **Update the stack**.
+4. Database upgrades happen automatically when it starts.
 
-Restore: stop the container, extract the archive into the data directory (keep `.secret_key`, otherwise connector secrets cannot be decrypted), fix ownership (`chown -R 1000:1000`), start. Hot backup alternative: `sqlite3 capture.db ".backup backup.db"` plus copying `uploads/`.
+## Troubleshooting
 
-Upgrade: back up, then in Portainer *Pull and redeploy* the stack (Git) or push a new image and *Update the stack* with *Re-pull image*. Schema migrations run automatically at startup. Roll back by restoring the backup and the previous image tag.
+- **Container is "unhealthy" or keeps restarting**: open **Containers → elestash → Logs** and read the last lines. Most often it is one of the two items below.
+- **"Permission denied" writing `/data`**: the folder is not owned by 1000:1000. Run `chown -R 1000:1000 /mnt/user/appdata/elestash` in the unRaid terminal, then restart the container.
+- **"unauthorized" or "denied" when pulling the image**: the registry login is wrong. Check Part 2: the username is your GitHub username, the token has `read:packages`, has not expired, and the stack uses the ghcr.io registry. Fix it under **Registries**, then deploy again.
+- **Page does not load**: check the container is running and nothing else uses port 8787.

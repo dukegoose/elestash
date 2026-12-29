@@ -93,3 +93,11 @@ def test_secret_key_generated_and_persisted(tmp_path):
     f = tmp_path / "d" / ".secret_key"
     assert f.stat().st_mode & 0o777 == 0o600 and s.secret_key == f.read_text()
     assert Settings(data_dir=tmp_path / "d", _env_file=None).prepare().secret_key == s.secret_key
+
+
+def test_legacy_cookie_still_authenticates(client):
+    client.post("/api/v1/auth/setup", json={"username": "a", "password": "correct horse battery"})
+    tok = client.cookies.get(security.SESSION_COOKIE)
+    client.cookies.clear()
+    client.cookies.set(security.LEGACY_SESSION_COOKIE, tok)
+    assert client.get("/api/v1/auth/me").status_code == 200

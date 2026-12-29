@@ -1,28 +1,27 @@
-# Paste into Portainer > Stacks > Add stack > Web editor, or deploy from this Git repo.
-# Portainer "Environment variables" (or defaults below) replace .env. Build from Git uses the Dockerfile in this repo.
+name: elestash
+# Paste into Portainer > Stacks > Add stack > Web editor. Step by step: docs/PORTAINER.md
+# The image is private on ghcr.io: add a registry in Portainer first (see the guide).
 services:
   elestash:
-    build:
-      context: .            # Git deployment: Portainer builds this repo. Web editor: use `image:` below instead (push the image first).
-    image: elestash:latest
+    image: ghcr.io/dukegoose/elestash:latest
     container_name: elestash
     platform: linux/amd64
     restart: unless-stopped
     ports:
       - "8787:8787"
     environment:
-      ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}            # SECRET. Blank = auto-generate into the data volume.
+      ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}            # SECRET. Blank = auto-generate into the data folder.
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}
       ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}
       ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}  # true once behind HTTPS
     volumes:
-      # Default: a Docker-managed volume (safe everywhere).
-      - elestash_data:/data
-      # unRaid: prefer a bind mount so backups/Appdata tools see it. Comment the line above and uncomment:
-      # - /mnt/user/appdata/elestash:/data
-      # (the container runs as uid 1000: `chown -R 1000:1000 /mnt/user/appdata/elestash` once)
+      # unRaid default. The container runs as user 1000, so this folder must be owned by 1000:1000:
+      #   chown -R 1000:1000 /mnt/user/appdata/elestash
+      - /mnt/user/appdata/elestash:/data
+      # Not unRaid? Comment the line above, uncomment this one and the "volumes:" block below:
+      # - elestash_data:/data
 
-volumes:
-  elestash_data:   # unused if you switch to the unRaid bind mount; harmless to leave
+# volumes:
+#   elestash_data:

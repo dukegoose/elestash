@@ -74,7 +74,7 @@ export function Drawer({ id, onClose, onChange }: { id: number; onClose: () => v
             ) : (
               <>
                 <input className="input !text-lg !font-semibold" aria-label="Title" placeholder="Title (optional)" value={title} maxLength={500} onChange={(e) => setTitle(e.target.value)} />
-                {item.kind === "checklist" ? <Checklist item={item} onChange={load} /> : (
+                {item.kind === "checklist" ? <Checklist editable item={item} onChange={(i) => { load(i); onChange(); }} /> : (
                   <textarea className="input !min-h-40 py-3" aria-label="Body" placeholder="Write something…" value={body} onChange={(e) => setBody(e.target.value)} />
                 )}
                 <label className="block text-sm"><span className="mb-1 block font-medium text-mute">Tags</span>

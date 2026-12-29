@@ -5,7 +5,7 @@ import logging
 from . import media, security
 from .db import Repo
 
-log = logging.getLogger("capture.worker")
+log = logging.getLogger("elestash.worker")
 TEXT_EXTS = media.TEXT_EXTS
 
 

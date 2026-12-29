@@ -9,7 +9,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-from . import security
+from . import egress_proxy, security
 
 MAX_VIDEO_MINUTES = 60  # shortcut: fixed duration cap for video links; make configurable if asked
 VIDEO_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vimeo.com")
@@ -114,11 +114,15 @@ def process_video_link(url: str, transcriber: Transcriber, max_mb: int) -> dict:
     """Captions first, then audio-only download + whisper. Always returns metadata; `text`/`method` only on success.
     Raises SSRFError for non-public URLs; other failures are reported in `error`."""
     security.check_url(url)
+    if not is_video_url(url):
+        raise security.SSRFError("not a supported video host")
     import yt_dlp
     res = {"title": "", "description": "", "uploader": "", "duration": None, "text": "", "method": None, "error": None}
     with tempfile.TemporaryDirectory() as td:
         base = {"quiet": True, "no_warnings": True, "noplaylist": True, "outtmpl": os.path.join(td, "%(id)s.%(ext)s"),
-                "socket_timeout": 20}
+                "socket_timeout": 20,
+                # all yt-dlp traffic goes through the SSRF-filtering loopback proxy; an explicit proxy overrides env proxies
+                "proxy": f"http://127.0.0.1:{egress_proxy.ensure_started()}"}
         try:
             with yt_dlp.YoutubeDL({**base, "skip_download": True}) as y:
                 info = y.extract_info(url, download=False)

@@ -31,7 +31,7 @@ def principal(request: Request, state: AppState = Depends(get_state)) -> Princip
         if t:
             return Principal(t["user_id"], set(t["scopes"].split(",")), "token")
         raise HTTPException(401, "invalid or revoked token")
-    cookie = request.cookies.get(security.SESSION_COOKIE)
+    cookie = security.session_cookie(request)
     uid = state.repo.session_user(security.hash_token(cookie)) if cookie else None
     if uid is None:
         raise HTTPException(401, "authentication required")

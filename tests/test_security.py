@@ -131,3 +131,18 @@ def test_media_download_headers(client):
     assert r.headers["x-content-type-options"] == "nosniff"
     assert client.get("/api/v1/media/" + "0" * 32).status_code == 404
     assert client.get("/api/v1/media/..%2f..%2fetc%2fpasswd").status_code == 404
+
+
+def test_legacy_secret_and_cookie_compat():
+    old = security._fernet("k1", b"capture-app connector secrets").encrypt(b"hunter2").decode()
+    assert security.decrypt(security.make_fernet("k1"), old) == "hunter2"
+    assert security.decrypt(security.make_fernet("k1"), security.encrypt(security.make_fernet("k1"), "x")) == "x"
+
+
+def test_db_path_legacy(tmp_path):
+    from backend.config import Settings
+    assert Settings(data_dir=tmp_path).db_path.name == "elestash.db"
+    (tmp_path / "capture.db").touch()
+    assert Settings(data_dir=tmp_path).db_path.name == "capture.db"
+    (tmp_path / "elestash.db").touch()
+    assert Settings(data_dir=tmp_path).db_path.name == "elestash.db"

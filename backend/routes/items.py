@@ -176,35 +176,39 @@ def _checklist_item(state, iid):
 
 
 @router.post("/items/{iid}/checklist", status_code=201)
-def add_check(iid: int, body: CheckIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+def add_check(iid: int, body: CheckIn, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     _checklist_item(state, iid)
     if not body.text:
         raise HTTPException(422, "text required")
     state.repo.add_check(iid, body.text)
+    _reembed(state, iid, sync)
     return state.repo.get_item(iid)
 
 
 @router.patch("/items/{iid}/checklist/{cid}")
-def edit_check(iid: int, cid: int, body: CheckIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+def edit_check(iid: int, cid: int, body: CheckIn, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     _checklist_item(state, iid)
     if not state.repo.update_check(iid, cid, text=body.text, done=body.done):
         raise HTTPException(404, "checklist row not found")
+    _reembed(state, iid, sync)
     return state.repo.get_item(iid)
 
 
 @router.post("/items/{iid}/checklist/{cid}/toggle")
-def toggle_check(iid: int, cid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+def toggle_check(iid: int, cid: int, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     _checklist_item(state, iid)
     if not state.repo.update_check(iid, cid, toggle=True):
         raise HTTPException(404, "checklist row not found")
+    _reembed(state, iid, sync)
     return state.repo.get_item(iid)
 
 
 @router.delete("/items/{iid}/checklist/{cid}")
-def delete_check(iid: int, cid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+def delete_check(iid: int, cid: int, sync: bool = False, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     _checklist_item(state, iid)
     if not state.repo.delete_check(iid, cid):
         raise HTTPException(404, "checklist row not found")
+    _reembed(state, iid, sync)
     return state.repo.get_item(iid)
 
 

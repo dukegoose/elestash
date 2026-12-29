@@ -9,7 +9,7 @@ from .. import security
 from ..service import capture_item, connector_config
 from .base import BaseChatConnector
 
-log = logging.getLogger("capture.telegram")
+log = logging.getLogger("elestash.telegram")
 HELP = ("Send me text, links, photos, voice notes, audio, video or documents and I'll save them to your Elestash library.\n"
         "Add #tags anywhere in the message.\n/start – resume saving\n/stop – pause saving\n/help – this message")
 MEDIA_FIELDS = ("voice", "audio", "video", "video_note", "document")

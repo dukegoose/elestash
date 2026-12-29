@@ -69,10 +69,11 @@ def login(body: Creds, request: Request, resp: Response, state: AppState = Depen
 @router.post("/logout")
 def logout(request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
-    c = request.cookies.get(security.SESSION_COOKIE)
+    c = security.session_cookie(request)
     if c:
         state.repo.delete_session(security.hash_token(c))
     resp.delete_cookie(security.SESSION_COOKIE, path="/")
+    resp.delete_cookie(security.LEGACY_SESSION_COOKIE, path="/")
     return {"ok": True}
 
 

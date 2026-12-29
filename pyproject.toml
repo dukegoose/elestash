@@ -1,7 +1,7 @@
 [project]
 name = "elestash"
 version = "0.1.0"
-description = "Self-hosted, local-first searchable capture app"
+description = "Elestash: self-hosted, local-first app for saving and searching notes, links, voice, video and files"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi", "uvicorn[standard]", "python-multipart", "pydantic-settings",

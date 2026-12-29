@@ -1,3 +1,6 @@
+name: elestash
+# For building and running locally from source: `docker compose up -d --build`.
+# To deploy the prebuilt image on unRaid/Portainer use portainer-stack.yml instead.
 services:
   elestash:
     build: .
@@ -11,7 +14,7 @@ services:
     ports:
       - "8787:8787"
     volumes:
-      - elestash_data:/data
+      - elestash_data:/data   # named volume: Docker creates it with the right owner
 
 volumes:
   elestash_data:

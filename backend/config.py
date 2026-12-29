@@ -29,7 +29,8 @@ class Settings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "capture.db"
+        new, old = self.data_dir / "elestash.db", self.data_dir / "capture.db"
+        return old if not new.exists() and old.exists() else new  # existing installs keep their file
 
     @property
     def upload_dir(self) -> Path:

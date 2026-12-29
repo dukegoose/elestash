@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from .. import security
 from ..service import capture_item, connector_config
 
-log = logging.getLogger("capture.imap")
+log = logging.getLogger("elestash.imap")
 SIG_RE = re.compile(r"^(--\s?|—\s*|Sent from my .*|Sent from Mail for .*|Get Outlook for .*|Sent with .*)$", re.I)
 QUOTE_START_RE = re.compile(r"^(On .{5,200} wrote:|-{2,}\s*(Original Message|Forwarded message)\s*-{2,}|From:\s.+|_{5,})\s*$", re.I)
 

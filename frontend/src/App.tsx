@@ -216,7 +216,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 ))}
                 {!loading && !items.length && (
                   <div className="py-16 text-center text-mute">
-                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Capture something above." : "Nothing here."}
+                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Stash something above." : "Nothing here."}
                   </div>
                 )}
                 {items.length >= 200 && <p className="py-3 text-center text-xs text-mute">Showing the 200 most relevant items. Refine your search to see more.</p>}
@@ -244,7 +244,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label="Capture">
           <div className="absolute inset-0 bg-black/30" onClick={() => setSheet(false)} />
           <div className="safe-b relative rounded-t-3xl bg-canvas p-3 pb-6" style={{ animation: "rise .2s" }}>
-            <div className="mb-2 flex items-center justify-between px-1"><h2 className="text-lg font-semibold">New capture</h2>
+            <div className="mb-2 flex items-center justify-between px-1"><h2 className="text-lg font-semibold">New stash</h2>
               <button className="icon-btn !h-11 !w-11" aria-label="Close" onClick={() => setSheet(false)}><X size={20} /></button></div>
             <Composer ref={composer} onCaptured={captured} />
           </div>
@@ -253,7 +253,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       {open !== null && <Drawer id={open} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-accent/15 backdrop-blur-sm" style={{ animation: "fade .15s" }}>
-          <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to save to Elestash</div>
+          <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to stash in Elestash</div>
         </div>
       )}
     </div>

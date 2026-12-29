@@ -160,3 +160,22 @@ def test_convert_note_checklist_roundtrip(client, cap):
     assert back["body"].splitlines()[0] == "- [x] line one"
     assert "note" in tagnames(back)
     assert client.post(f"/api/v1/items/{n['id']}/convert", json={"to": "pdf"}).status_code == 422
+
+
+def _hits(client, q):
+    return [i["id"] for i in client.get("/api/v1/items", params={"q": q}).json()["items"]]
+
+
+def test_search_follows_note_edit(client, cap):
+    it = cap("zebracrossing xylophone")
+    assert it["id"] in _hits(client, "zebracrossing")
+    assert client.patch(f"/api/v1/items/{it['id']}?sync=true", json={"title": "T", "body": "quokkaparade festival"}).status_code == 200
+    assert it["id"] in _hits(client, "quokkaparade")
+    assert it["id"] not in _hits(client, "zebracrossing")
+
+
+def test_search_follows_checklist_rename(client, cap):
+    it = cap("- a\n- b")
+    base = f"/api/v1/items/{it['id']}/checklist"
+    assert client.patch(f"{base}/{it['checklist'][0]['id']}?sync=true", json={"text": "marmalade"}).status_code == 200
+    assert it["id"] in _hits(client, "marmalade")

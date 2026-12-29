@@ -26,7 +26,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
   const ta = useRef<HTMLTextAreaElement>(null), pick = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const rec = useRecorder(async (blob) => {
-    try { await captureForm({ files: [named(blob, "voice-memo")], localOnly }); onCaptured(); toast({ msg: "Voice memo saved. Transcribing…" }); }
+    try { await captureForm({ files: [named(blob, "voice-memo")], localOnly }); onCaptured(); toast({ msg: "Voice memo stashed. Transcribing…" }); }
     catch (e) { toast({ msg: errMsg(e) }); }
   });
 
@@ -44,7 +44,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
 
   useImperativeHandle(ref, () => ({
     upload: async (fs) => {
-      try { for (const f of fs) await captureForm({ files: [f], localOnly }); onCaptured(); toast({ msg: `Saved ${fs.length} file${fs.length > 1 ? "s" : ""}` }); }
+      try { for (const f of fs) await captureForm({ files: [f], localOnly }); onCaptured(); toast({ msg: `Stashed ${fs.length} file${fs.length > 1 ? "s" : ""}` }); }
       catch (e) { toast({ msg: errMsg(e) }); }
     },
     prefill: (t) => { setText(t); ta.current?.focus(); },
@@ -56,7 +56,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
 
   return (
     <section className={`card transition-shadow ${open ? "shadow-lg" : ""}`} aria-label="Quick capture">
-      <textarea id="composer" ref={ta} rows={open ? 3 : 1} value={text} placeholder={checklist ? "One item per line…" : "Capture a note, link, or idea…"}
+      <textarea id="composer" ref={ta} rows={open ? 3 : 1} value={text} placeholder={checklist ? "One item per line…" : "Stash a note, link, or idea…"}
         aria-label="Quick capture"
         className="block w-full resize-none bg-transparent px-4 pt-3.5 text-[17px] outline-none placeholder:text-mute"
         onChange={(e) => setText(e.target.value)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
@@ -80,7 +80,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
           <span className="tnum font-medium">{Math.floor(rec.sec / 60)}:{String(rec.sec % 60).padStart(2, "0")}</span>
           <span className="text-mute">Recording…</span>
           <button className="btn btn-danger ml-auto" onClick={rec.cancel}>Cancel</button>
-          <button className="btn btn-primary" onClick={rec.stop}><Square size={14} fill="currentColor" />Save</button>
+          <button className="btn btn-primary" onClick={rec.stop}><Square size={14} fill="currentColor" />Stash</button>
         </div>
       )}
       <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
@@ -92,8 +92,8 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
         <button className={`icon-btn ${localOnly ? "on" : ""}`} aria-pressed={localOnly} aria-label="Local only (never sent to AI)" title="Local only: never sent to AI" onClick={() => setLocalOnly(!localOnly)}>
           {localOnly ? <Lock size={18} /> : <LockOpen size={18} />}</button>
         <ReminderButton onPick={setRemind} />
-        <span className="ml-auto hidden text-xs text-mute sm:block">⌘↵ to save</span>
-        <button className="btn btn-primary ml-2 !min-h-9" disabled={busy || (!text.trim() && !files.length)} onClick={submit}><Send size={15} />Save</button>
+        <span className="ml-auto hidden text-xs text-mute sm:block">⌘↵ to stash</span>
+        <button className="btn btn-primary ml-2 !min-h-9" disabled={busy || (!text.trim() && !files.length)} aria-label="Stash" onClick={submit}><Send size={15} />Stash</button>
       </div>
     </section>
   );
