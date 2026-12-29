@@ -37,6 +37,8 @@ class AppState:
     limiter: security.RateLimiter = field(default_factory=security.RateLimiter)
     pair_sender: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # wrong codes per chat account
     pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))  # wrong codes, all senders
+    ext_pair_ip: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # failed extension exchanges per client IP
+    ext_pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))
     worker: Any = None
     connectors: dict = field(default_factory=dict)
 
@@ -196,6 +198,19 @@ def new_pairing_code(state: AppState, uid: int) -> tuple[str, str]:
     exp = (datetime.now(UTC) + PAIR_TTL).isoformat(timespec="seconds")
     state.repo.set_pairing_code(uid, security.hash_token(raw), exp)
     return f"{raw[:4]}-{raw[4:]}", exp
+
+
+EXT_API_VERSION = 1
+EXT_PAIR_LEN = 12
+EXT_TOKEN_TTL = timedelta(days=365)
+EXT_PAIR_RE = re.compile(rf"[{PAIR_ALPHABET}]{{{EXT_PAIR_LEN}}}")
+
+
+def new_extension_pairing_code(state: AppState, uid: int, name: str, scopes: list[str]) -> tuple[str, str]:
+    raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(EXT_PAIR_LEN))
+    exp = (datetime.now(UTC) + PAIR_TTL).isoformat(timespec="seconds")
+    state.repo.set_ext_pairing_code(uid, security.hash_token(raw), name, scopes, exp)
+    return f"{raw[:4]}-{raw[4:8]}-{raw[8:]}", exp
 
 
 def pairing_code_in(text: str) -> str | None:
