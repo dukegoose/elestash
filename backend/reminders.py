@@ -171,11 +171,13 @@ CHANNELS = ("inapp", "telegram", "slack", "email", "push")
 
 def strict_sender_auth(msg, sender: str, authserv_id: str = "") -> bool:
     """Positive proof that `sender` really sent this mail: the topmost Authentication-Results header (the receiving
-    server's; or the topmost one whose authserv-id equals the configured one) must show a pass aligned with the
+    topmost one whose authserv-id equals the configured one; with none configured nothing is trusted) must show a pass aligned with the
     sender's domain, and no failure. Missing, ambiguous or mismatched results are refused."""
     heads = [" ".join(str(h).split()).lower() for h in msg.get_all("Authentication-Results", [])]
-    if authserv_id:
-        heads = [h for h in heads if h.split(";")[0].strip() == authserv_id.strip().lower()]
+    trusted = authserv_id.strip().lower()
+    if not trusted:  # fail closed: without a configured id any Authentication-Results header could be forged
+        return False
+    heads = [h for h in heads if h.split(";")[0].strip() == trusted]
     if not heads or "@" not in sender:
         return False
     head = heads[0]

@@ -398,7 +398,7 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
           { key: "folder", label: "Folder", ph: "INBOX" },
           { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
           { key: "notify_to", label: "Admin reminders to", ph: "you@example.com" },
-          { key: "authserv_id", label: "Trusted authserv-id", ph: "mx.example.com (needed for email reminders)" },
+          { key: "authserv_id", label: "Trusted authserv-id", ph: "mx.example.com (email reminders stay off until set)" },
         ]} />
       <Connector name="telegram" title="Telegram Bot" footer="Off by default. People link their own chat in Settings with a pairing code; only linked chats can save items, into their own library."
         fields={[

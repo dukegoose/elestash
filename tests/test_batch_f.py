@@ -164,7 +164,7 @@ def _mail(auth=None, frm="a@example.com", body="remind me to x tomorrow"):
     (["mx.test; none"], False),
 ])
 def test_strict_sender_auth(auth, ok):
-    assert strict_sender_auth(_mail(auth), "a@example.com", "") is ok
+    assert strict_sender_auth(_mail(auth), "a@example.com", "mx.test") is ok
 
 
 def test_strict_auth_authserv_id():
@@ -172,12 +172,26 @@ def test_strict_auth_authserv_id():
     forged = "other.host; dkim=pass header.d=example.com"
     assert strict_sender_auth(_mail([ok, forged]), "a@example.com", "mx.test")
     assert not strict_sender_auth(_mail([forged]), "a@example.com", "mx.test")
-    assert not strict_sender_auth(_mail(["mx.test; dkim=fail header.d=example.com", ok]), "a@example.com", "")  # topmost wins
+    assert not strict_sender_auth(_mail(["mx.test; dkim=fail header.d=example.com", ok]), "a@example.com", "mx.test")  # topmost wins
+    assert strict_sender_auth(_mail(["MX.Test ; dkim=pass header.d=example.com"]), "a@example.com", " mx.TEST ")
+    assert not strict_sender_auth(_mail(["mx.test.evil; dkim=pass header.d=example.com"]), "a@example.com", "mx.test")  # no prefix match
+
+
+def test_empty_authserv_id_fails_closed():
+    ok = "mx.test; dkim=pass header.d=example.com"
+    assert strict_sender_auth(_mail([ok]), "a@example.com", "") is False
+    assert strict_sender_auth(_mail([ok]), "a@example.com") is False
 
 
 def test_email_reminder_requires_strict_auth(state, client):
     state.repo.set_mappings(1, "email", ["a@example.com"])
     imap_intake.ingest(state, _mail().as_bytes())  # no auth results: stashed as a note, never a reminder
+    assert state.repo.list_reminders(1, True) == []
+    forged = _mail(["x; dkim=pass header.d=example.com"]).as_bytes()
+    imap_intake.ingest(state, forged)  # authserv_id unset: a forged header is not trusted
+    assert state.repo.list_reminders(1, True) == []
+    save_connector_config(state, "imap", {"authserv_id": "mx.test"})
+    imap_intake.ingest(state, forged)  # configured id does not match the forged one
     assert state.repo.list_reminders(1, True) == []
     imap_intake.ingest(state, _mail(["mx.test; dkim=pass header.d=example.com"]).as_bytes())
     assert len(state.repo.list_reminders(1, True)) == 1
