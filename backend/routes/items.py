@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from .. import security, search
 from ..db import extract_hashtags
 from ..deps import Principal, get_state, require
-from ..service import AppState, capture_item, parse_checklist, sync_auto_tags
+from ..service import AppState, capture_item, ignore_suggestion, parse_checklist, suggestions, sync_auto_tags
 
 router = APIRouter(prefix="/api/v1", tags=["items"])
 INLINE = ("image/", "audio/", "video/", "application/pdf", "text/plain")
@@ -341,6 +341,7 @@ def permanent_delete(iid: int, p: Principal = Depends(require("admin")), state: 
 class CheckIn(BaseModel):
     text: str | None = Field(None, min_length=1, max_length=1000)
     done: bool | None = None
+    parent_id: int | None = None  # POST only: nest under a top-level row (one level)
 
 
 def _checklist_item(state, uid, iid):
@@ -355,7 +356,10 @@ def add_check(iid: int, body: CheckIn, sync: bool = False, p: Principal = Depend
     _checklist_item(state, p.user_id, iid)
     if not body.text:
         raise HTTPException(422, "text required")
-    state.repo.add_check(p.user_id, iid, body.text)
+    try:
+        state.repo.add_check(p.user_id, iid, body.text, body.parent_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     _reembed(state, iid, sync)
     return state.repo.get_item(p.user_id, iid)
 
@@ -409,12 +413,35 @@ def convert(iid: int, body: Convert, sync: bool = False, p: Principal = Depends(
     else:
         if it["kind"] != "checklist":
             raise HTTPException(422, "only checklists can become notes")
-        body_txt = "\n".join(f"- {'[x] ' if c['done'] else ''}{c['text']}" for c in it["checklist"])
+        rows = it["checklist"]
+        order = [(c, "") for t in rows if not t["parent_id"] for c in [t, *(s for s in rows if s["parent_id"] == t["id"])]]
+        body_txt = "\n".join(f"{'  ' if c['parent_id'] else ''}- {'[x] ' if c['done'] else ''}{c['text']}" for c, _ in order)
         state.repo.replace_checklist(p.user_id, iid, [])
         state.repo.update_item(p.user_id, iid, kind="note", body=body_txt)
     sync_auto_tags(state.repo, p.user_id, iid)
     _reembed(state, iid, sync)
     return state.repo.get_item(p.user_id, iid)
+
+
+# ---------- suggestions (#21) ----------
+class IgnoreIn(BaseModel):
+    kind: str = Field(pattern="^(tag|page|reminder)$")
+    name: str = Field("", max_length=200)
+
+
+@router.get("/items/{iid}/suggestions")
+def get_suggestions(iid: int, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    r = suggestions(state, p.user_id, iid)
+    if r is None:
+        raise HTTPException(404, "item not found")
+    return r
+
+
+@router.post("/items/{iid}/suggestions/ignore")
+def ignore(iid: int, body: IgnoreIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    if not ignore_suggestion(state.repo, p.user_id, iid, body.kind, body.name):
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
 
 
 # ---------- media ----------

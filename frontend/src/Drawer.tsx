@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Download, Link2, Lock, LockOpen, X } from "lucide-react";
-import { api, type Item, type PageInfo, type Reminder } from "./api";
+import { api, type Item, type PageInfo, type Reminder, type Suggestions } from "./api";
 import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
 import { ColorPicker } from "./Layouts";
 import { ReminderButton, useToast } from "./ui";
@@ -31,6 +31,9 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
     return () => clearTimeout(t);
   }, [lq, id, related]);
   const guard = (p: Promise<unknown>, after: () => void) => p.then(after).catch((e) => toast({ msg: errMsg(e) }));
+  const [sug, setSug] = useState<Suggestions | null>(null);
+  const loadSug = () => api.suggestions(id).then(setSug).catch(() => setSug(null));
+  useEffect(() => { loadSug(); }, [id, item?.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
   const reload = () => api.item(id).then(setItem).then(onChange).catch(() => {});
   const label = (i: Item) => i.title || (i.body || i.content).slice(0, 60) || "Untitled";
   useEffect(() => {
@@ -94,6 +97,32 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                 </label>
                 <LinkCard item={item} />
                 <Media item={item} full />
+                {sug && (sug.tags.length > 0 || sug.pages.length > 0 || sug.reminder) && (
+                  <section aria-label="Suggestions" className="card space-y-2 p-4">
+                    <h3 className="text-sm font-semibold text-mute">Suggestions</h3>
+                    {sug.tags.map((t) => (
+                      <div key={`t${t.name}`} className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1 truncate">Add tag #{t.name} <span className="text-mute">· {t.reason}</span></span>
+                        <button className="btn !min-h-9" onClick={() => run(api.patch(id, { tags: [...item.tags.filter((x) => !x.auto).map((x) => x.name), t.name] }))}>Add</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label={`Ignore tag ${t.name}`} onClick={() => guard(api.ignoreSuggestion(id, "tag", t.name), reload)}><X size={14} /></button>
+                      </div>
+                    ))}
+                    {sug.pages.map((g) => (
+                      <div key={`p${g.id}`} className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1 truncate">Put on page {g.name} <span className="text-mute">· {g.reason}</span></span>
+                        <button className="btn !min-h-9" onClick={() => guard(api.pageItem(g.id, id), reload)}>Add</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label={`Ignore page ${g.name}`} onClick={() => guard(api.ignoreSuggestion(id, "page", g.name), reload)}><X size={14} /></button>
+                      </div>
+                    ))}
+                    {sug.reminder && (
+                      <div className="flex items-center gap-2 text-sm">
+                        <span className="min-w-0 flex-1">Remind me {when(sug.reminder.due_at)}</span>
+                        <button className="btn !min-h-9" onClick={() => remind(new Date(sug.reminder!.due_at)).then(loadSug)}>Set</button>
+                        <button className="icon-btn !h-9 !w-9" aria-label="Ignore reminder suggestion" onClick={() => guard(api.ignoreSuggestion(id, "reminder"), reload)}><X size={14} /></button>
+                      </div>
+                    )}
+                  </section>
+                )}
                 <section aria-label="Pages" className="card space-y-2 p-4">
                   <h3 className="text-sm font-semibold text-mute">Pages</h3>
                   <div className="flex flex-wrap gap-1.5">

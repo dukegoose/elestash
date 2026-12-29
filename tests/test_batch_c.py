@@ -76,7 +76,7 @@ def test_v6_upgrade(tmp_path):
     r.close()
     r = Repo(p)
     assert r.get_item(uid, iid)["title"] == "keep" and r.get_item(uid, iid)["position"] is None
-    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 8
     assert list(tmp_path.glob("v6.db.pre-v7-*.bak"))
     r.close()
     n = len(list(tmp_path.glob("*.bak")))

@@ -431,16 +431,20 @@ function TagRow({ t, on, onPick, onHide }: { t: TagInfo; on: boolean; onPick: (a
 
 function TagEditor({ t, onDone, onHide }: { t: TagInfo; onDone: () => void; onHide: () => void }) {
   const toast = useToast();
-  const [name, setName] = useState(t.name);
+  const [name, setName] = useState(t.name), [kw, setKw] = useState(t.trigger_keywords.join(", "));
   const go = (p: Promise<unknown>) => p.then(onDone).catch((e) => toast({ msg: errMsg(e) }));
   return (
-    <div className="flex items-center gap-1.5 px-2 py-1">
+    <div className="px-2 py-1">
+    <div className="flex items-center gap-1.5">
       <input type="color" aria-label={`Color for ${t.name}`} defaultValue={t.color} className="h-6 w-6 shrink-0 cursor-pointer rounded-full border-0 bg-transparent p-0"
         onBlur={(e) => e.target.value !== t.color && go(api.updateTag(t.id, { color: e.target.value }))} />
       <input className="min-w-0 flex-1 rounded-md bg-sunk px-2 py-1 text-sm outline-none" aria-label={`Rename ${t.name}`} value={name} onChange={(e) => setName(e.target.value)}
         onBlur={() => name && name !== t.name && go(api.updateTag(t.id, { name: name.toLowerCase() }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       <button className="icon-btn !h-7 !w-7" aria-label={t.hidden ? `Unhide tag ${t.name}` : `Hide tag ${t.name}`} onClick={onHide}>{t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
       <button className="icon-btn !h-7 !w-7" aria-label={`Delete tag ${t.name}`} onClick={() => confirm(`Delete #${t.name}? Items are kept.`) && go(api.deleteTag(t.id))}><Trash2 size={14} /></button>
+    </div>
+    <input className="mt-1 w-full rounded-md bg-sunk px-2 py-1 text-xs outline-none" aria-label={`Trigger keywords for ${t.name}`} placeholder="Keywords that file items here, e.g. rake, compost" value={kw} maxLength={400}
+      onChange={(e) => setKw(e.target.value)} onBlur={() => kw !== t.trigger_keywords.join(", ") && go(api.updateTag(t.id, { trigger_keywords: kw.split(",").map((x) => x.trim()).filter(Boolean) }))} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
     </div>
   );
 }

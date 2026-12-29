@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 7
-# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+SCHEMA_VERSION = 8
+# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -130,6 +130,19 @@ SCHEMA_V7 = """
 CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
   (COALESCE(position, -julianday(created_at))), id DESC);
 """
+V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
+           "tags": {"trigger_keywords": "TEXT"}}
+SCHEMA_V8 = """
+CREATE INDEX IF NOT EXISTS idx_checklist_parent ON checklist_items(parent_id);
+CREATE TRIGGER IF NOT EXISTS checklist_sub_same_item_ins BEFORE INSERT ON checklist_items
+WHEN NEW.parent_id IS NOT NULL AND ((SELECT item_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NEW.item_id
+  OR (SELECT parent_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'sub-item must sit directly under a row of the same list'); END;
+CREATE TRIGGER IF NOT EXISTS checklist_sub_same_item_upd BEFORE UPDATE OF parent_id, item_id ON checklist_items
+WHEN NEW.parent_id IS NOT NULL AND ((SELECT item_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NEW.item_id
+  OR (SELECT parent_id FROM checklist_items WHERE id=NEW.parent_id) IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'sub-item must sit directly under a row of the same list'); END;
+"""
 COLOR_NAMES = {"red": "#c0392b", "orange": "#d9730d", "yellow": "#c9a227", "green": "#2f8f5b", "teal": "#1f8a8a",
                "blue": "#2f6fd0", "purple": "#7b4fc4", "pink": "#c8467f", "gray": "#6b7280", "grey": "#6b7280"}
 COLOR_TARGETS = ("card", "text", "border")
@@ -155,6 +168,19 @@ ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "don
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def norm_keywords(words) -> list[str]:
+    out = [re.sub(r"\s+", " ", str(w).strip().lower()) for w in words or []]
+    if any(len(w) > 40 for w in out) or len(out) > 30:
+        raise ValueError("at most 30 keywords of up to 40 characters")
+    return list(dict.fromkeys(w for w in out if w))
+
+
+def _tk(r):
+    if r is not None:
+        r["trigger_keywords"] = json.loads(r.get("trigger_keywords") or "[]")
+    return r
 
 
 def norm_tag(name: str) -> str:
@@ -228,6 +254,9 @@ class Repo:
                     c.execute(st)
                 self._add_cols(V7_COLS)
                 for st in _stmts(SCHEMA_V7):
+                    c.execute(st)
+                self._add_cols(V8_COLS)
+                for st in _stmts(SCHEMA_V8):
                     c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
@@ -524,17 +553,27 @@ class Repo:
             self.x("INSERT OR IGNORE INTO item_tags VALUES(?,?,0)", item_id, self._tag_id(uid, norm_tag(n)))
         self.reindex(item_id)
 
+    def keyword_tags(self, uid, text: str) -> list[str]:
+        """Existing tags whose leaf name (3+ chars) or trigger keywords occur as whole words in `text`."""
+        low, out = (text or "").lower(), []
+        for t in self.q("SELECT name, trigger_keywords FROM tags WHERE user_id=?", uid):
+            words = [t["name"].rsplit("/", 1)[-1], *json.loads(t["trigger_keywords"] or "[]")]
+            if any(len(w) >= 3 and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low) for w in words):
+                out.append(t["name"])
+        return out
+
     def manual_tags(self, uid, item_id) -> list[str]:
         return [r["name"] for r in self.q("SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id JOIN items i ON i.id=it.item_id "
                                           "WHERE it.item_id=? AND it.auto=0 AND i.user_id=? ORDER BY t.name", item_id, uid)]
 
     def list_tags(self, uid):
         """Flat list; `parent_id` + path-style `name` ("a/b") let the client build the tree."""
-        return self.q("SELECT t.id,t.name,t.color,t.parent_id,t.hidden,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
+        rows = self.q("SELECT t.id,t.name,t.color,t.parent_id,t.hidden,t.trigger_keywords,COUNT(i.id) count FROM tags t LEFT JOIN item_tags it ON it.tag_id=t.id "
                       "LEFT JOIN items i ON i.id=it.item_id AND i.deleted_at IS NULL WHERE t.user_id=? GROUP BY t.id ORDER BY t.name", uid)
+        return [_tk(r) for r in rows]
 
     def _tag(self, uid, tid):
-        return self.q1("SELECT id,name,color,parent_id,hidden FROM tags WHERE id=? AND user_id=?", tid, uid)
+        return _tk(self.q1("SELECT id,name,color,parent_id,hidden,trigger_keywords FROM tags WHERE id=? AND user_id=?", tid, uid))
 
     def create_tag(self, uid, name, color) -> dict:
         n = norm_tag(name)
@@ -542,9 +581,9 @@ class Repo:
             raise KeyError("exists")
         return self._tag(uid, self._tag_id(uid, n, color))
 
-    def update_tag(self, uid, tid, name=None, color=None, parent=UNSET, hidden=None):
+    def update_tag(self, uid, tid, name=None, color=None, parent=UNSET, hidden=None, keywords=None):
         with self.tx():
-            return self._update_tag(uid, tid, name, color, parent, hidden)
+            return self._update_tag(uid, tid, name, color, parent, hidden, keywords)
 
     def _rename_tag(self, uid, t, new):
         """Rename/move a tag and its descendants (names are paths). Rejects cycles and collisions."""
@@ -570,7 +609,7 @@ class Repo:
             for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=?", i):
                 self.reindex(r["item_id"])
 
-    def _update_tag(self, uid, tid, name, color, parent, hidden):
+    def _update_tag(self, uid, tid, name, color, parent, hidden, keywords=None):
         t = self._tag(uid, tid)
         if not t:
             return None
@@ -588,6 +627,8 @@ class Repo:
             self.x("UPDATE tags SET color=? WHERE id=? AND user_id=?", color, tid, uid)
         if hidden is not None:
             self.x("UPDATE tags SET hidden=? WHERE id=? AND user_id=?", int(hidden), tid, uid)
+        if keywords is not None:
+            self.x("UPDATE tags SET trigger_keywords=? WHERE id=? AND user_id=?", json.dumps(norm_keywords(keywords)), tid, uid)
         return self._tag(uid, tid)
 
     def delete_tag(self, uid, tid) -> bool:
@@ -670,8 +711,9 @@ class Repo:
         for a in self.q(f"SELECT id,item_id,original_name,mime,size,kind FROM assets WHERE item_id IN ({ph})", *ids):
             assets.setdefault(a["item_id"], []).append({"id": a["id"], "filename": a["original_name"], "mime": a["mime"],
                                                         "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}"})
-        for c in self.q(f"SELECT id,item_id,text,done,position FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
-            checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"]})
+        for c in self.q(f"SELECT id,item_id,text,done,position,parent_id FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
+            checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"],
+                                                        "parent_id": c["parent_id"]})
         out = []
         for r in rows:
             r = dict(r)
@@ -976,14 +1018,17 @@ class Repo:
 
     # ---- checklist (every method checks the item belongs to uid) ----
     def checklist(self, uid, iid):
-        return self.q("SELECT c.id,c.text,c.done,c.position FROM checklist_items c JOIN items i ON i.id=c.item_id "
+        return self.q("SELECT c.id,c.text,c.done,c.position,c.parent_id FROM checklist_items c JOIN items i ON i.id=c.item_id "
                       "WHERE c.item_id=? AND i.user_id=? ORDER BY c.position,c.id", iid, uid)
 
-    def add_check(self, uid, iid, text) -> int | None:
+    def add_check(self, uid, iid, text, parent_id=None) -> int | None:
+        """None: not your item. ValueError: parent is not a top-level row of this list (one level of sub-items)."""
         if not self.owns(uid, iid):
             return None
+        if parent_id is not None and not self.q1("SELECT 1 x FROM checklist_items WHERE id=? AND item_id=? AND parent_id IS NULL", parent_id, iid):
+            raise ValueError("parent must be a top-level row of this list")
         pos = self.q1("SELECT COALESCE(MAX(position),-1)+1 p FROM checklist_items WHERE item_id=?", iid)["p"]
-        cid = self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, text, pos)
+        cid = self.x("INSERT INTO checklist_items(item_id,text,position,parent_id) VALUES(?,?,?,?)", iid, text, pos, parent_id)
         self.touch(iid)
         return cid
 

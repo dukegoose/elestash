@@ -80,7 +80,10 @@ export function LinkCard({ item }: { item: Item }) {
 export function Checklist({ item, onChange, editable }: { item: Item; onChange: (i: Item) => void; editable?: boolean }) {
   const toast = useToast();
   const [editing, setEditing] = useState<number | null>(null), [draft, setDraft] = useState(""), [adding, setAdding] = useState("");
-  const open = item.checklist.filter((c) => !c.done), done = item.checklist.filter((c) => c.done);
+  const [subFor, setSubFor] = useState<number | null>(null), [subDraft, setSubDraft] = useState("");
+  // One level of sub-items; a done parent folds into "done" together with its sub-items.
+  const top = item.checklist.filter((c) => !c.parent_id), kids = (p: number) => item.checklist.filter((c) => c.parent_id === p);
+  const open = top.filter((c) => !c.done), done = top.filter((c) => c.done);
   const run = (p: Promise<Item>) => p.then(onChange).catch((e) => toast({ msg: errMsg(e) }));
   const toggle = (cid: number) => run(api.toggleCheck(item.id, cid));
   const save = (c: (typeof open)[0]) => {
@@ -88,8 +91,9 @@ export function Checklist({ item, onChange, editable }: { item: Item; onChange: 
     if (t && t !== c.text) run(api.editCheck(item.id, c.id, t));
   };
   const add = () => { const t = adding.trim(); if (t) { setAdding(""); run(api.addCheck(item.id, t)); } };
-  const row = (c: (typeof open)[0]) => (
-    <div key={c.id} className="flex min-h-11 items-center gap-3 py-0.5" onClick={(e) => e.stopPropagation()}>
+  const addSub = (pid: number) => { const t = subDraft.trim(); setSubFor(null); setSubDraft(""); if (t) run(api.addCheck(item.id, t, pid)); };
+  const row = (c: (typeof open)[0], sub = false) => (
+    <div key={c.id} className={`flex min-h-11 items-center gap-3 py-0.5 ${sub ? "ml-8" : ""}`} onClick={(e) => e.stopPropagation()}>
       <input type="checkbox" checked={c.done} onChange={() => toggle(c.id)} aria-label={`Mark "${c.text}" ${c.done ? "not done" : "done"}`} className="h-5 w-5 shrink-0 cursor-pointer accent-[var(--accent)]" />
       {editable && editing === c.id ? (
         <input autoFocus className="input !min-h-9 flex-1 !py-1" aria-label="Edit row" value={draft} maxLength={1000} onChange={(e) => setDraft(e.target.value)}
@@ -99,12 +103,25 @@ export function Checklist({ item, onChange, editable }: { item: Item; onChange: 
       ) : (
         <span className={`flex-1 ${c.done ? "text-mute line-through" : ""}`}>{c.text}</span>
       )}
+      {editable && !sub && <button className="icon-btn !h-11 !w-11 shrink-0" aria-label={`Add sub-item to "${c.text}"`} title="Add sub-item" onClick={() => { setSubFor(subFor === c.id ? null : c.id); setSubDraft(""); }}><Plus size={16} /></button>}
       {editable && <button className="icon-btn !h-11 !w-11 shrink-0" aria-label={`Remove "${c.text}"`} title="Remove" onMouseDown={(e) => e.preventDefault()} onClick={() => run(api.deleteCheck(item.id, c.id))}><X size={16} /></button>}
+    </div>
+  );
+  const group = (c: (typeof open)[0]) => (
+    <div key={c.id}>
+      {row(c)}
+      {kids(c.id).map((k) => row(k, true))}
+      {editable && subFor === c.id && (
+        <form className="ml-8 flex items-center gap-2" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); addSub(c.id); }}>
+          <input autoFocus className="input !min-h-10 flex-1" aria-label={`New sub-item of ${c.text}`} placeholder="Add a sub-item…" value={subDraft} maxLength={1000} onChange={(e) => setSubDraft(e.target.value)} />
+          <button type="submit" className="btn !min-h-10" disabled={!subDraft.trim()}>Add</button>
+        </form>
+      )}
     </div>
   );
   return (
     <div className="mt-1">
-      {open.map(row)}
+      {open.map(group)}
       {editable && (
         <form className="mt-1 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
           <input className="input !min-h-10 flex-1" aria-label="New row" placeholder="Add an item…" value={adding} maxLength={1000} onChange={(e) => setAdding(e.target.value)} />
@@ -114,7 +131,7 @@ export function Checklist({ item, onChange, editable }: { item: Item; onChange: 
       {done.length > 0 && (
         <details onClick={(e) => e.stopPropagation()}>
           <summary className="flex cursor-pointer items-center gap-1 py-1 text-sm text-mute"><ChevronDown size={14} />{done.length} done</summary>
-          {done.map(row)}
+          {done.map(group)}
         </details>
       )}
     </div>

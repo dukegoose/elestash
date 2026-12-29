@@ -12,6 +12,7 @@ from email.utils import parseaddr
 from bs4 import BeautifulSoup
 
 from .. import security
+from ..chatcmd import try_command
 from ..service import capture_item, connector_config
 
 log = logging.getLogger("elestash.imap")
@@ -82,6 +83,8 @@ def ingest(state, raw: bytes) -> list[int] | None:
     if not p:
         return None
     uid = owner["id"]
+    if not p.attachments and try_command(state, uid, "email", p.body or p.title or ""):
+        return []  # a command or follow-up, not something to stash
     main = capture_item(state, uid, text=p.body, title=p.title or "(no subject)", source="email", kind="note" if p.body else None) \
         if (p.body or p.title) else None
     ids = [main["id"]] if main else []

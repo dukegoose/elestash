@@ -1,7 +1,7 @@
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
 export type Tag = { name: string; color: string; auto: boolean };
 export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string };
-export type Check = { id: number; text: string; done: boolean; position: number };
+export type Check = { id: number; text: string; done: boolean; position: number; parent_id: number | null };
 export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
   pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
@@ -10,7 +10,8 @@ export type Item = {
 };
 export type PageInfo = { id: number; name: string; color: string; count: number };
 export type UndoRec = { id: number; archived: boolean; deleted_at: string | null; added_tags: string[] };
-export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number };
+export type Suggestions = { tags: { name: string; reason: string }[]; pages: { id: number; name: string; reason: string }[]; reminder: { due_at: string; reason: string } | null };
+export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number; trigger_keywords: string[] };
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
@@ -85,7 +86,9 @@ export const api = {
   restore: (id: number) => req<Item>("POST", `/api/v1/items/${id}/restore`),
   purge: (id: number) => req("DELETE", `/api/v1/items/${id}/permanent`),
   toggleCheck: (id: number, cid: number) => req<Item>("POST", `/api/v1/items/${id}/checklist/${cid}/toggle`),
-  addCheck: (id: number, text: string) => req<Item>("POST", `/api/v1/items/${id}/checklist`, { text }),
+  addCheck: (id: number, text: string, parent_id?: number) => req<Item>("POST", `/api/v1/items/${id}/checklist`, { text, parent_id }),
+  suggestions: (id: number) => get<Suggestions>(`/api/v1/items/${id}/suggestions`),
+  ignoreSuggestion: (id: number, kind: "tag" | "page" | "reminder", name = "") => req("POST", `/api/v1/items/${id}/suggestions/ignore`, { kind, name }),
   editCheck: (id: number, cid: number, text: string) => req<Item>("PATCH", `/api/v1/items/${id}/checklist/${cid}`, { text }),
   deleteCheck: (id: number, cid: number) => req<Item>("DELETE", `/api/v1/items/${id}/checklist/${cid}`),
   convert: (id: number, to: "note" | "checklist") => req<Item>("POST", `/api/v1/items/${id}/convert`, { to }),
@@ -103,7 +106,7 @@ export const api = {
   related: (id: number) => get<{ items: Item[] }>(`/api/v1/items/${id}/related`).then((r) => r.items),
   tags: () => get<{ tags: TagInfo[] }>("/api/v1/tags").then((r) => r.tags),
   createTag: (name: string, color?: string) => req<TagInfo>("POST", "/api/v1/tags", { name, color }),
-  updateTag: (id: number, b: { name?: string; color?: string; hidden?: boolean; parent_id?: number | null }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),
+  updateTag: (id: number, b: { name?: string; color?: string; hidden?: boolean; parent_id?: number | null; trigger_keywords?: string[] }) => req<TagInfo>("PATCH", `/api/v1/tags/${id}`, b),
   deleteTag: (id: number) => req("DELETE", `/api/v1/tags/${id}`),
 
   reminders: (when: "upcoming" | "past") => get<{ reminders: Reminder[] }>(`/api/v1/reminders?when=${when}`).then((r) => r.reminders),
