@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bell, Monitor, Moon, Sun, X } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, Monitor, Moon, Sun, X } from "lucide-react";
+import { meaningfulTitle } from "./titles";
 import { api, type Item } from "./api";
 import { applyTheme, getTheme, presets, type Theme } from "./util";
 
@@ -88,19 +89,27 @@ export function ReminderButton({ onPick, label }: { onPick: (d: Date) => void; l
 }
 
 // ---------- lightbox ----------
-export function Lightbox({ item, onClose }: { item: Item; onClose: () => void }) {
+export function Lightbox({ item, start = 0, onClose }: { item: Item; start?: number; onClose: () => void }) {
+  const imgs = item.assets.filter((a) => a.mime.startsWith("image/")), list = imgs.length ? imgs : item.assets;
+  const [i, setI] = useState(Math.min(start, list.length - 1));
+  const go = (d: number) => setI((x) => (x + d + list.length) % list.length);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
-  const a = item.assets[0];
+  }, [onClose, list.length]);
+  const a = list[i];
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4" onClick={onClose} role="dialog" aria-label="Media viewer">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4" onClick={(e) => { e.stopPropagation(); onClose(); }} role="dialog" aria-label="Media viewer">
       <button className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white" aria-label="Close" onClick={onClose}><X /></button>
+      {list.length > 1 && <>
+        <button className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white" aria-label="Previous photo" onClick={(e) => { e.stopPropagation(); go(-1); }}><ChevronLeft /></button>
+        <button className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white" aria-label="Next photo" onClick={(e) => { e.stopPropagation(); go(1); }}><ChevronRight /></button>
+        <span className="tnum absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 text-sm text-white" aria-live="polite">{i + 1} / {list.length}</span>
+      </>}
       <div onClick={(e) => e.stopPropagation()} className="max-h-full max-w-full">
-        {a.mime.startsWith("video") ? <video src={a.url} controls autoPlay className="max-h-[90vh] max-w-full rounded-lg" />
-          : <img src={a.url} alt={item.title} className="max-h-[90vh] max-w-full rounded-lg object-contain" />}
+        {a.mime.startsWith("video") ? <video key={a.id} src={a.url} controls autoPlay className="max-h-[90vh] max-w-full rounded-lg" />
+          : <img key={a.id} src={a.url} alt={meaningfulTitle(item) || `Photo ${i + 1} of ${list.length}`} className="max-h-[90vh] max-w-full rounded-lg object-contain" />}
       </div>
     </div>
   );

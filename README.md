@@ -79,7 +79,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Related items**: link your own items together, open a related item from either side, or unlink them.
 
 ### Manage, view and customize
-- **Edit and organize**: edit titles, content and tags; pin items, mark them done, archive them, or move them to trash.
+- **Edit and organize**: edit content and tags; links, files, images and other non-note items can have an optional title (add or remove it in the item). Notes show their text, never a title. Use the **More actions** menu on a card to move, pin, mark done, archive or trash it.
 - **Bulk cleanup**: **Select** items, then tag, archive, trash, link or move them to a page. Tag, archive and trash actions offer **Undo**.
 - **Trash**: deleted items stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
 - **Order and colors**: reorder cards by hand in List or Flex view, sort newest or oldest, and give a card, its text or its border a color.
@@ -512,6 +512,16 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### Unreleased
+
+**Cards**
+- Restyled cards: content comes first, followed by a quiet footer with tags, date, source and status.
+- Note cards and the note drawer no longer show titles. Other item types show a title only when it adds information, such as a link preview title or an email subject.
+- Card actions now live in one **More actions** menu (Move up, Move down, Pin, Mark done, Archive, Move to Trash; Restore and Delete forever in Trash).
+- Non-note items have an optional title in the item drawer, with **Add title** and **Remove title**.
+- Compact and Board cards show a content preview (text, checklist progress, thumbnail or link preview) instead of a title.
+- Undo after moving an item to Trash now brings the card back right away.
 
 ### 0.3.0 - 2026-12-29
 

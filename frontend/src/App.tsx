@@ -312,10 +312,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 )}
                 {(() => {
                   const card = (it: Item, ordered = false) => (
-                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} selecting={selecting} selected={picked.includes(it.id)}
+                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} roomy={layout === "list"} selecting={selecting} selected={picked.includes(it.id)}
                       onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
                       onMove={ordered && canOrder ? (d) => step(it, d) : undefined} onDropItem={ordered && canOrder ? (d) => reorder(d, it.id) : undefined}
-                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
+                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onRestored={() => { load(); loadTags(); }} onTag={(n) => { setView("all"); pick(n); }} />
                   );
                   if (layout === "board") return <BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} />;
                   if (layout === "calendar") return <CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} />;

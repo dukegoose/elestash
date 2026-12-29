@@ -5,6 +5,7 @@ import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
 import { ColorPicker } from "./Layouts";
 import { ReminderButton, useToast } from "./ui";
 import { errMsg, exact, when } from "./util";
+import { isPlainNote, meaningfulTitle, shortLabel } from "./titles";
 
 type Tab = "details" | "text";
 
@@ -14,9 +15,10 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
   const [title, setTitle] = useState(""), [body, setBody] = useState(""), [tags, setTags] = useState("");
   const [related, setRelated] = useState<Item[]>([]), [lq, setLq] = useState(""), [hits, setHits] = useState<Item[]>([]);
   const [tab, setTab] = useState<Tab>("details"), [busy, setBusy] = useState(false);
+  const [showTitle, setShowTitle] = useState(false), [titleDirty, setTitleDirty] = useState(false);
 
   const load = (it: Item) => {
-    setItem(it); setTitle(it.title); setBody(it.body);
+    setItem(it); setTitle(it.title); setBody(it.body); setShowTitle(!!meaningfulTitle(it) && !isPlainNote(it)); setTitleDirty(false);
     setTags(it.tags.filter((t) => !t.auto).map((t) => t.name).join(" "));
   };
   useEffect(() => {
@@ -35,7 +37,7 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
   const loadSug = () => api.suggestions(id).then(setSug).catch(() => setSug(null));
   useEffect(() => { loadSug(); }, [id, item?.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
   const reload = () => api.item(id).then(setItem).then(onChange).catch(() => {});
-  const label = (i: Item) => i.title || (i.body || i.content).slice(0, 60) || "Untitled";
+  const label = shortLabel;
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -50,7 +52,7 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
   const save = () => {
     if (!item) return;
     const t = tags.split(/[\s,]+/).map((x) => x.replace(/^#/, "").toLowerCase()).filter(Boolean);
-    run(api.patch(item.id, { title, tags: t, ...(item.kind !== "checklist" ? { body } : {}) }));
+    run(api.patch(item.id, { ...(titleDirty && title !== item.title ? { title } : {}), tags: t, ...(item.kind !== "checklist" ? { body } : {}) }));
   };
   const remind = async (d: Date) => {
     try {
@@ -88,9 +90,18 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
               </div>
             ) : (
               <>
-                <input className="input !text-lg !font-semibold" aria-label="Title" placeholder="Title (optional)" value={title} maxLength={500} onChange={(e) => setTitle(e.target.value)} />
+                {showTitle && (
+                  <div className="flex items-start gap-2">
+                    <input className="input !text-lg !font-semibold" aria-label={item.title ? "Title" : "Title (optional)"} placeholder="Title (optional)" value={title} maxLength={500} autoFocus={!item.title}
+                      onChange={(e) => { setTitle(e.target.value); setTitleDirty(true); }} />
+                    {item.title && <button className="btn !min-h-9 shrink-0 text-xs" onClick={() => { setTitle(""); setTitleDirty(true); setShowTitle(false); }}>Remove title</button>}
+                  </div>
+                )}
                 {item.kind === "checklist" ? <Checklist editable item={item} onChange={(i) => { load(i); onChange(); }} /> : (
                   <textarea className="input !min-h-40 py-3" aria-label="Body" placeholder="Write something…" value={body} onChange={(e) => setBody(e.target.value)} />
+                )}
+                {!showTitle && !isPlainNote(item) && (
+                  <button className="text-sm text-mute underline-offset-2 hover:underline" onClick={() => { setTitle(""); setShowTitle(true); }}>Add title</button>
                 )}
                 <label className="block text-sm"><span className="mb-1 block font-medium text-mute">Tags</span>
                   <input className="input" placeholder="space-separated, e.g. recipe travel" value={tags} onChange={(e) => setTags(e.target.value)} />

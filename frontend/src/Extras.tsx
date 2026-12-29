@@ -5,6 +5,7 @@ import { Printer, X } from "lucide-react";
 import { api, type Filter, type Item } from "./api";
 import { useToast } from "./ui";
 import { errMsg, exact } from "./util";
+import { cardHeading, previewTitle } from "./titles";
 
 const SIZES = [["letter", "Letter page"], ["cards", "4×6 index cards"], ["receipt", "80 mm receipt roll"]] as const;
 const CAP = 500; // sensible bound: never print/fetch more than this many items
@@ -54,9 +55,10 @@ export function PrintButton({ filter, q, reverse }: { filter: Filter; q: string;
           <div className={`pr-${job.size}`}>
             {job.items.map((it) => (
               <article key={it.id} className="pr-item">
-                <h2>{it.title || it.kind}</h2>
+                {(it.kind === "link" ? previewTitle(it) : cardHeading(it)) && <h2>{it.kind === "link" ? previewTitle(it) : cardHeading(it)}</h2>}
                 {(it.body || it.content) && <p>{(it.body || it.content).slice(0, 4000)}</p>}
                 {it.checklist.map((c) => <p key={c.id}>{c.done ? "☑" : "☐"} {c.text}</p>)}
+                {!(it.body || it.content) && !it.checklist.length && it.assets.map((a) => <p key={a.id}>{a.filename}</p>)}
                 {it.url && <p className="pr-meta">{it.url}</p>}
                 <p className="pr-meta">{exact(it.created_at)}{it.tags.length > 0 && " · " + it.tags.map((t) => "#" + t.name).join(" ")}</p>
               </article>
@@ -105,7 +107,7 @@ const HELP: [string, string][] = [
   ["Views", "List, Board (columns by tag, or done / not done), Calendar and Flex. Your choice is remembered on this device."],
   ["Selecting many items", "Press Select, tick items, then tag, archive or trash them together. Undo appears for a few seconds; trash keeps items for 30 days."],
   ["Related items", "Open an item and use Related to search for another item and link it. Links work both ways; open either item from the other, or unlink with the ×."],
-  ["Reordering and colors", "Drag a card (or use the move buttons) to put items in your own order. In an item, pick a color for the card, its text or its border; send “color red” in chat to color the last item."],
+  ["Reordering and colors", "Drag a card (or use Move up and Move down in the More actions menu) to put items in your own order. In an item, pick a color for the card, its text or its border; send “color red” in chat to color the last item."],
   ["Chat shortcuts", "Right after you stash something in Telegram, Slack or by email, send just #tag, page:Name or a color name (like red) within 10 minutes to add it to that item. Anything else is stashed as usual."],
   ["Lists by chat", "Send #createlist Groceries to make a list, or say “add eggs to my grocery list” (several items: “eggs, milk”). The list is created if it doesn't exist."],
   ["Sub-items and lists", "In a list, press + on a row to add a sub-item (one level). Checked rows fold into Done with their sub-items. Convert a note to a list and back from the item, and add a reminder to a list like any item."],
