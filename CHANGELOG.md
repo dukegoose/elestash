@@ -4,6 +4,15 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Restyled cards with a quiet footer
+- Note cards and the note drawer no longer show titles. Other item types show a title only when it adds information, such as a link preview title or an email subject.
+- Cards put content first, followed by a quiet footer with tags, date, source and status.
+- Card actions are in one **More actions** menu: Move up, Move down, Pin, Mark done, Archive and Move to Trash (Restore and Delete forever in Trash).
+- Items other than notes have an optional title in the item drawer, with **Add title** and **Remove title**.
+- Compact and Board cards show a content preview (text, checklist progress, thumbnail or link preview) instead of a title.
+- Fixed: Undo after moving an item to Trash now brings the card back right away.
+- Updated README screenshots.
+
 ## 0.3.0 - 2026-12-29
 
 ### Set the app version to 0.3.0
