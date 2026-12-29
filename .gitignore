@@ -32,3 +32,7 @@ server.log
 .idea/
 *.swp
 .DS_Store
+
+# Browser extension build
+extension/dist/
+extension/node_modules/
