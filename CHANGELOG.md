@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Reorganized the README
+- Reorganized the README, added build, license and version badges, API usage examples and Docker volume backup commands, and removed outdated notes that said the Docker image was private.
+
 ### Removed the focus outline from the capture box
 - Removed the square outline that appeared around the new-note text box when it had focus.
 
