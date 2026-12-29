@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Link2, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
 import { api, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
 import { colorStyle } from "./Layouts";
@@ -237,9 +237,9 @@ const statusText = (it: Item) => {
   return null;
 };
 
-export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, onRestored, onTag, hiddenTags, selecting, selected, onMove, onDropItem }: {
+export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, onRestored, onTag, onLinked, hiddenTags, selecting, selected, onMove, onDropItem }: {
   onMove?: (dir: -1 | 1) => void; onDropItem?: (draggedId: number) => void; hiddenTags?: Set<string>; selecting?: boolean; selected?: boolean; roomy?: boolean;
-  item: Item; q: string; compact: boolean; onTag: (n: string) => void; onOpen: () => void; onChange: (i: Item) => void; onGone: () => void; onRestored?: () => void;
+  item: Item; q: string; compact: boolean; onTag: (n: string) => void; onLinked?: () => void; onOpen: () => void; onChange: (i: Item) => void; onGone: () => void; onRestored?: () => void;
 }) {
   const toast = useToast();
   const [more, setMore] = useState(false), [allTags, setAllTags] = useState(false);
@@ -329,8 +329,13 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        {chips.length > 0 && (
-          <div className="flex min-w-[7.5rem] flex-1 flex-wrap items-center gap-1.5 [&>*]:max-w-full [&>.chip]:truncate">
+        {(chips.length > 0 || (!!item.link_count && onLinked)) && (
+          <div className={`flex ${!!item.link_count && onLinked && chips.length > 1 ? "max-sm:min-w-[13rem]" : ""} min-w-[7.5rem] flex-1 flex-wrap items-center gap-1.5 [&>*]:max-w-full [&>.chip]:truncate`}>
+            {!!item.link_count && onLinked && (() => {
+              const t = `Show ${item.link_count} linked ${item.link_count === 1 ? "item" : "items"}`;
+              return <button type="button" aria-label={t} title={t} onClick={(e) => { e.stopPropagation(); onLinked(); }} onDoubleClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+                className="-my-0.5 -ml-1 inline-flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-mute hover:bg-sunk hover:text-accent"><LinkIcon size={14} aria-hidden="true" /></button>;
+            })()}
             {vis.map((c) => c.tag ? <TagChip key={c.k} t={c.tag} onClick={() => onTag(c.tag!.name)} /> : <span key={c.k} className="chip chip-page">{c.page}</span>)}
             {!allTags && chips.length > lim && <button className="chip chip-plus" aria-label={`Show ${chips.length - lim} more tags`} onClick={(e) => { e.stopPropagation(); setAllTags(true); }}>+{chips.length - lim}</button>}
           </div>

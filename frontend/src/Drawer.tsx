@@ -153,11 +153,11 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                   {related.map((r) => (
                     <div key={r.id} className="flex items-center gap-2">
                       <button className="min-h-9 min-w-0 flex-1 truncate text-left text-accent" onClick={() => onOpen(r.id)}>{label(r)}</button>
-                      <button className="icon-btn !h-8 !w-8" aria-label={`Unlink ${label(r)}`} onClick={() => guard(api.unlink(id, r.id), loadRel)}><X size={14} /></button>
+                      <button className="icon-btn !h-8 !w-8" aria-label={`Unlink ${label(r)}`} onClick={() => guard(api.unlink(id, r.id), () => { loadRel(); onChange(); })}><X size={14} /></button>
                     </div>
                   ))}
                   <input className="input" type="search" placeholder="Search to link an item" aria-label="Search items to link" value={lq} onChange={(e) => setLq(e.target.value)} />
-                  {hits.map((h) => <button key={h.id} className="block min-h-9 w-full truncate rounded-lg px-2 text-left hover:bg-sunk" onClick={() => guard(api.link([id, h.id]), () => { setLq(""); loadRel(); })}>+ {label(h)}</button>)}
+                  {hits.map((h) => <button key={h.id} className="block min-h-9 w-full truncate rounded-lg px-2 text-left hover:bg-sunk" onClick={() => guard(api.link([id, h.id]), () => { setLq(""); loadRel(); onChange(); })}>+ {label(h)}</button>)}
                 </section>
                 <section aria-label="Color" className="card space-y-2 p-4">
                   <h3 className="text-sm font-semibold text-mute">Color</h3>

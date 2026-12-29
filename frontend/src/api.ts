@@ -1,3 +1,4 @@
+import type { UpdateInfo } from "./updateNotice";
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
 export type Tag = { name: string; color: string; auto: boolean };
 export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string };
@@ -6,7 +7,7 @@ export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
   pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
   meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null; position: number | null; color: string | null; color_target: string | null;
-  tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[];
+  tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[]; link_count?: number;
 };
 export type PageInfo = { id: number; name: string; color: string; count: number };
 export type UndoRec = { id: number; archived: boolean; deleted_at: string | null; added_tags: string[] };
@@ -55,7 +56,7 @@ const qs = (o: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; page?: number; start?: string; end?: string };
+export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; page?: number; linked_to?: number; start?: string; end?: string };
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
@@ -63,6 +64,7 @@ export const api = {
   login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
   logout: () => req("POST", "/api/v1/auth/logout"),
   me: () => get<Me>("/api/v1/auth/me"),
+  updateStatus: () => get<UpdateInfo>("/api/v1/update"), // administrator only; cached server-side, never triggers a fetch
   changePassword: (current_password: string, new_password: string) => req("POST", "/api/v1/auth/password", { current_password, new_password }),
   users: () => get<{ users: UserRow[] }>("/api/v1/users").then((r) => r.users),
   createUser: (username: string, password: string) => req<UserRow>("POST", "/api/v1/users", { username, password }),

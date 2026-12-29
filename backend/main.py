@@ -14,9 +14,10 @@ from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
 from .media import Transcriber
 from .reminders import scheduler_loop
-from .routes import ai, auth, extension, health, items, push, reminders, settings, tags, users
+from .routes import ai, auth, extension, health, items, push, reminders, settings, tags, updates, users
 from .search import Embedder
 from .service import AppState
+from .updates import update_loop
 from .worker import Worker
 
 DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -58,6 +59,8 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
             for c in state.connectors.values():
                 await c.start()
             tasks.append(asyncio.create_task(scheduler_loop(state)))
+            if cfg.update_check:
+                tasks.append(asyncio.create_task(update_loop(state)))
         yield
         for c in state.connectors.values():
             await c.stop()
@@ -65,6 +68,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
             await state.worker.stop()
         for t in tasks:
             t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         state.worker = None
         state.repo.close()
 
@@ -73,7 +77,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                   redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
     app.add_middleware(SecurityHeaders)
-    for m in (health, auth, extension, users, items, tags, reminders, settings, ai, push):
+    for m in (health, auth, extension, users, items, tags, reminders, settings, ai, push, updates):
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():

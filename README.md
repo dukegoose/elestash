@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.1-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.2-596852.svg)](#changelog)
 
-**Current version:** `0.3.1` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.3.2` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -66,6 +66,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
 - **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
 - **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
+- **Update notice**: administrators see a small "update available" button beside the logo when a newer version is on GitHub. The server checks once a day by fetching one public version file; no data about you or your server is sent. Turn it off with `ELESTASH_UPDATE_CHECK=false`.
 - **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
 - **Ask your library** (optional, off by default): ask questions in plain language and get answers with source items, using any OpenAI-compatible endpoint, hosted or local (for example Ollama). Items marked **Local only** are never sent. There is no silent fallback to another provider, and calls are recorded in `ai_audit_logs` (provider, action, item ids; never content or keys).
 
@@ -76,7 +77,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Automatic filing and suggestions**: a tag's name and trigger keywords file matching new items automatically. Local embeddings also suggest tags, pages and reminders, which you can accept or ignore.
 - **Pages**: folders where one item can sit on several pages. Add `page:Reading` or `page:"Two words"` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
 - **Checklists**: lines starting with `- ` become a checklist. Check, edit, add and remove rows, and add one level of sub-items. Checked rows fold into Done. Convert between notes and checklists.
-- **Related items**: link your own items together, open a related item from either side, or unlink them.
+- **Related items**: link your own items together, open a related item from either side, or unlink them. Cards with links show a link icon beside the tags; clicking it lists only the linked items.
 
 ### Manage, view and customize
 - **Edit and organize**: edit content and tags; links, files, images and other non-note items can have an optional title (add or remove it in the item). Notes show their text, never a title. Use the **More actions** menu on a card to move, pin, mark done, archive or trash it.
@@ -87,7 +88,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
 - **Keyboard shortcuts**: **N** starts a new capture, **Ctrl+K** or **Cmd+K** opens search, and **Ctrl+Enter** or **Cmd+Enter** stashes what you wrote.
 - **Print / PDF**: print the items matching the current filters as a Letter page, 4×6 index cards or an 80 mm receipt roll, or save them as a PDF from the browser print dialog.
-- **Return to the main view**: click the Elestash logo to go back to all items from Settings or anywhere else, closing any open item and clearing search and filters. The desktop sidebar also shows the app version next to the logo.
+- **Return to the main view**: click the Elestash logo or **All Items** (in the sidebar or mobile menu) to go back to all items from Settings or anywhere else, closing any open item and clearing search and filters. The desktop sidebar also shows the app version next to the logo.
 - **Help and tour**: a Help page in the sidebar, and a welcome tour on the first visit that can be replayed from Settings or Help.
 
 ### Reminders and chat commands
@@ -117,7 +118,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 ### Prerequisites
 
 - **To run**: Docker with Docker Compose (`docker compose`). The published image is `linux/amd64` only.
-- **Internet access**: needed to download the image and, on first use, the search and speech models.
+- **Internet access**: needed to download the image and, on first use, the search and speech models. Afterwards the server makes a few optional outbound requests: link previews, the daily update check, and any AI or chat connector you enable.
 - **A free port**: the default is `27246`.
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
@@ -157,6 +158,7 @@ services:
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
       ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}  # true = never fetch link previews
+      ELESTASH_UPDATE_CHECK: ${ELESTASH_UPDATE_CHECK:-true}  # false = never check GitHub for a newer version
       ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}        # true once served over HTTPS
       ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}    # true exposes /api/docs
       ELESTASH_TRUSTED_PROXIES: ${ELESTASH_TRUSTED_PROXIES:-}         # reverse proxy IPs/CIDRs; blank = ignore forwarded headers
@@ -180,7 +182,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.3.1", "extension_api_version": 1}
+{"status": "ok", "version": "0.3.2", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -331,6 +333,8 @@ Expected output (shortened):
 {"items": [{"id": 1, "title": "Try the sourdough recipe this weekend #recipes", "kind": "note"}]}
 ```
 
+Every item in a list carries `link_count`, the number of live (not trashed) items linked to it. Add `linked_to=<item id>` to `GET /api/v1/items` to list only the items linked to that item (either link direction, archived ones included, the item itself excluded). It combines with `limit`, `offset` and `q`.
+
 **Create a reminder**
 
 ```bash
@@ -365,6 +369,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_ENABLE_API_DOCS` | `false` | Serve the interactive API docs at `/api/docs` and `/api/openapi.json`. |
 | `ELESTASH_VAPID_SUBJECT` | `mailto:admin@example.com` | `mailto:` or `https://` contact for Web Push. An empty value uses the default. |
 | `ELESTASH_ALLOW_PROXY_NETS` | empty | Comma-separated CIDR ranges that Elestash may fetch from in addition to public addresses, for example a proxy network. **Warning:** this can let Elestash reach private networks. Leave it empty unless you need it. |
+| `ELESTASH_UPDATE_CHECK` | `true` | Once a day (and shortly after startup) the server downloads the latest version number from `raw.githubusercontent.com` (a public file, under 4 KB, no redirects followed) so administrators can see "update available". It sends no cookies, accounts, identifiers or your version. Set `false` to make no such request. |
 | `ELESTASH_DISABLE_BACKGROUND` | `false` | Advanced, for tests and operations: turns off the background worker, connectors and reminder scheduler. Keep `false` for normal use. |
 
 Email, Telegram, Slack and AI provider settings are configured in the web UI (Settings), not in environment variables. Models are downloaded into the data folder on first use, so the server needs internet access once.
@@ -515,6 +520,19 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.3.2 - 2026-12-29
+
+**Linked items on cards**
+- Cards with linked items show a link icon in the tag row. Click it to show only the linked items.
+- API: items in `GET /api/v1/items` include `link_count`, and `linked_to=<item id>` lists only the items linked to that item.
+
+**Update notice**
+- Administrators see an "update available" button beside the logo when a newer version exists on `main`. Clicking it opens the changelog.
+- The server checks once a day by fetching one public version file from GitHub, without sending cookies, identifiers or version information. Set `ELESTASH_UPDATE_CHECK=false` to disable the check.
+
+**Navigation**
+- **All Items** in the sidebar and mobile menu now returns to the main view like the logo, clearing search and filters and closing any open item. It is no longer highlighted while viewing a page.
 
 ### 0.3.1 - 2026-12-29
 

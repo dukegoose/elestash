@@ -1,8 +1,22 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.3.1` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.3.2` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.3.2 - 2026-12-29
+
+### Linked items on cards
+- Cards that have linked items show a link icon in the tag row (even with no tags). Clicking it shows only the linked items, with a "Linked to: ..." chip to clear the filter. The logo, All Items and the other sidebar entries also clear it.
+- API: items in `GET /api/v1/items` now include `link_count`, and `linked_to=<item id>` filters the list to items linked to that item (archived ones included, trashed ones excluded).
+
+### Update notice
+- Administrators see an "update available" button beside the logo when a newer version exists on `main`. Click it to open the changelog; hover or focus shows the new and current versions.
+- The server checks once a day and shortly after startup by fetching one public file (`backend/__init__.py` on GitHub, capped at 4 KB, no redirects). No cookies, identifiers or version information are sent, and failures are silent. Set `ELESTASH_UPDATE_CHECK=false` to disable it; no request is made then.
+- New administrator-only endpoint `GET /api/v1/update` returns the cached result and never makes a request itself.
+
+### All Items menu
+- The "All Items" entry above Pinned (sidebar and mobile menu) now returns to the main view like the logo, clearing search and filters and closing any open item. It is no longer highlighted while viewing a page.
 
 ## 0.3.1 - 2026-12-29
 

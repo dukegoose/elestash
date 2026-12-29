@@ -37,6 +37,20 @@ class FakeTranscriber:
         return "fake transcript about quarterly budget"
 
 
+@pytest.fixture(autouse=True)
+def no_network_update_check(monkeypatch):
+    """Any real outbound request from the update checker fails the test."""
+    import httpx
+    hits = []
+
+    async def blocked(self, request):
+        hits.append(str(request.url))
+        raise httpx.ConnectError("network disabled in tests")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
+    yield
+    assert not hits, f"unmocked network fetch: {hits}"
+
+
 def make_settings(tmp_path, **kw):
     return Settings(data_dir=tmp_path / "data", max_upload_mb=1, disable_background=True, _env_file=None, **kw)
 

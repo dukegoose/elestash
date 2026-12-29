@@ -41,6 +41,7 @@ class AppState:
     ext_pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))
     worker: Any = None
     connectors: dict = field(default_factory=dict)
+    latest_version: str | None = None  # cached result of the daily update check
 
     def unlink(self, names):
         for name in names:
