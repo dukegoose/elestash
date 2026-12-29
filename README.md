@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.1.0-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.0-596852.svg)](#changelog)
 
-**Current version:** `0.1.0` (pre-release; no stable release yet) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.3.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -179,7 +179,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.1.0", "extension_api_version": 1}
+{"status": "ok", "version": "0.3.0", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -513,13 +513,16 @@ Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `fronte
 
 ## Changelog
 
-### Unreleased
+### 0.3.0 - 2026-12-29
 
 **Browser extension**
 - Added the **Save to Elestash** browser extension for Chrome, Edge, Brave and Firefox: stash pages, selected text, links and images from the toolbar, by right-click, or with a keyboard shortcut.
 - Added an offline queue for the extension that retries automatically without creating duplicates.
 - Connect browsers with a one-time pairing code or a limited API token, and view or disconnect them in **Settings → Browser extension**.
 - Added extension tests to CI and documented installation, use and privacy.
+
+**Version**
+- Set the app version to 0.3.0 across the backend, frontend and documentation.
 
 **Web app**
 - Removed the square focus outline from the new-note text box.

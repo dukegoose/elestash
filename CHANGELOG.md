@@ -1,8 +1,13 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.1.0` (see `pyproject.toml`). There is no stable GitHub release yet; the only tag is the development tag `v0.3.0-dev`, so entries are grouped by change rather than by version. The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.3.0` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.3.0 - 2026-12-29
+
+### Set the app version to 0.3.0
+- The app version is now 0.3.0 across the backend, frontend and documentation.
 
 ### Reorganized the README
 - Reorganized the README, added build, license and version badges, API usage examples and Docker volume backup commands, and removed outdated notes that said the Docker image was private.
