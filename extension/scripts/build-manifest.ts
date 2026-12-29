@@ -33,8 +33,8 @@ export function buildManifest(target: "chromium" | "firefox", e2eOrigin = proces
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; form-action 'none'",
     },
   };
-  // E2E only: pre-grant one test origin so Playwright needs no native permission dialog. Never set in production builds.
-  if (e2eOrigin) common.host_permissions = [`${new URL(e2eOrigin).origin}/*`];
+  // E2E only: pre-grant test origins (comma separated: the test server, then the fixture pages) so Playwright needs no native permission dialog. Never set in production builds.
+  if (e2eOrigin) common.host_permissions = e2eOrigin.split(",").map((o) => `${new URL(o.trim()).origin}/*`);
 
   if (target === "chromium") {
     return { ...common, minimum_chrome_version: "120", background: { service_worker: "background.js", type: "module" } };

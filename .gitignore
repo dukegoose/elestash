@@ -36,3 +36,6 @@ server.log
 # Browser extension build
 extension/dist/
 extension/node_modules/
+extension/e2e-shots/
+extension/test-results/
+extension/playwright-report/

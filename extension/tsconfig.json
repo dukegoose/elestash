@@ -5,5 +5,5 @@
     "skipLibCheck": true, "isolatedModules": true, "allowImportingTsExtensions": true,
     "types": ["chrome", "node"]
   },
-  "include": ["src", "tests", "scripts", "vite.config.ts"]
+  "include": ["src", "tests", "scripts", "vite.config.ts", "playwright.config.ts"]
 }
