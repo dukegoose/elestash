@@ -4,6 +4,10 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Linked items on cards
+- Cards that have linked items show a link icon in the tag row (even with no tags). Clicking it shows only the linked items, with a "Linked to: ..." chip to clear the filter. The logo, All Items and the other sidebar entries also clear it.
+- API: items in `GET /api/v1/items` now include `link_count`, and `linked_to=<item id>` filters the list to items linked to that item (archived ones included, trashed ones excluded).
+
 ### All Items menu
 - The "All Items" entry above Pinned (sidebar and mobile menu) now returns to the main view like the logo, clearing search and filters and closing any open item. It is no longer highlighted while viewing a page.
 

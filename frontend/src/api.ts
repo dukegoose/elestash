@@ -6,7 +6,7 @@ export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
   pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
   meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null; position: number | null; color: string | null; color_target: string | null;
-  tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[];
+  tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[]; link_count?: number;
 };
 export type PageInfo = { id: number; name: string; color: string; count: number };
 export type UndoRec = { id: number; archived: boolean; deleted_at: string | null; added_tags: string[] };
@@ -55,7 +55,7 @@ const qs = (o: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; page?: number; start?: string; end?: string };
+export type Filter = { kind?: string; source?: string; tag?: string; tags?: string[]; match?: "any" | "all"; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; page?: number; linked_to?: number; start?: string; end?: string };
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),

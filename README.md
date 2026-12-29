@@ -76,7 +76,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Automatic filing and suggestions**: a tag's name and trigger keywords file matching new items automatically. Local embeddings also suggest tags, pages and reminders, which you can accept or ignore.
 - **Pages**: folders where one item can sit on several pages. Add `page:Reading` or `page:"Two words"` when you stash, drag a card onto a page, or use **Move to page**. Deleting a page keeps its items.
 - **Checklists**: lines starting with `- ` become a checklist. Check, edit, add and remove rows, and add one level of sub-items. Checked rows fold into Done. Convert between notes and checklists.
-- **Related items**: link your own items together, open a related item from either side, or unlink them.
+- **Related items**: link your own items together, open a related item from either side, or unlink them. Cards with links show a link icon beside the tags; clicking it lists only the linked items.
 
 ### Manage, view and customize
 - **Edit and organize**: edit content and tags; links, files, images and other non-note items can have an optional title (add or remove it in the item). Notes show their text, never a title. Use the **More actions** menu on a card to move, pin, mark done, archive or trash it.
@@ -330,6 +330,8 @@ Expected output (shortened):
 ```json
 {"items": [{"id": 1, "title": "Try the sourdough recipe this weekend #recipes", "kind": "note"}]}
 ```
+
+Every item in a list carries `link_count`, the number of live (not trashed) items linked to it. Add `linked_to=<item id>` to `GET /api/v1/items` to list only the items linked to that item (either link direction, archived ones included, the item itself excluded). It combines with `limit`, `offset` and `q`.
 
 **Create a reminder**
 

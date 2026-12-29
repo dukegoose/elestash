@@ -760,9 +760,14 @@ class Repo:
         for c in self.q(f"SELECT id,item_id,text,done,position,parent_id FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
             checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"],
                                                         "parent_id": c["parent_id"]})
+        links = {r["id"]: r["n"] for r in self.q(
+            f"SELECT x.id, COUNT(*) n FROM (SELECT item_a id, item_b o FROM item_links WHERE item_a IN ({ph}) "
+            f"UNION ALL SELECT item_b, item_a FROM item_links WHERE item_b IN ({ph})) x "
+            f"JOIN items s ON s.id=x.id JOIN items o ON o.id=x.o AND o.user_id=s.user_id AND o.deleted_at IS NULL GROUP BY x.id", *ids, *ids)}
         out = []
         for r in rows:
             r = dict(r)
+            r["link_count"] = links.get(r["id"], 0)
             r.pop("embedding", None)
             for k in ("pinned", "done", "archived", "local_only"):
                 r[k] = bool(r[k])
@@ -781,8 +786,15 @@ class Repo:
             w.append("i.deleted_at IS NOT NULL")
         else:
             w.append("i.deleted_at IS NULL")
-            w.append("i.archived=?")
-            p.append(int(bool(f.get("archived"))))
+            if f.get("linked_to") is None:  # a linked view shows archived items too, like related()
+                w.append("i.archived=?")
+                p.append(int(bool(f.get("archived"))))
+        if f.get("linked_to") is not None:
+            w.append("i.deleted_at IS NULL")  # linked views never include trashed items
+            # both link directions; the source must be the same user's, and is never listed
+            w.append("i.id<>? AND EXISTS(SELECT 1 FROM items s WHERE s.id=? AND s.user_id=i.user_id) AND EXISTS("
+                     "SELECT 1 FROM item_links l WHERE (l.item_a=? AND l.item_b=i.id) OR (l.item_b=? AND l.item_a=i.id))")
+            p += [f["linked_to"]] * 4
         for k in ("pinned", "done", "local_only"):
             if f.get(k) is not None:
                 w.append(f"i.{k}=?")

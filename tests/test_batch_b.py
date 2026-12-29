@@ -143,3 +143,33 @@ def test_v5_upgrade(tmp_path):
     n = len(list(tmp_path.glob("*.bak")))
     Repo(p).close()
     assert len(list(tmp_path.glob("*.bak"))) == n  # second run is a no-op
+
+
+def test_link_count_and_linked_to_filter(client, bob, cap):
+    a, b, c, d = cap("a"), cap("b"), cap("c"), cap("d")
+    client.post(f"{A}/items/link", json={"ids": [b["id"], a["id"]]})  # stored a<b whichever order given
+    client.post(f"{A}/items/link", json={"ids": [c["id"], a["id"]]})
+    cnt = {i["id"]: i["link_count"] for i in client.get(f"{A}/items").json()["items"]}
+    assert cnt == {a["id"]: 2, b["id"]: 1, c["id"]: 1, d["id"]: 0}
+    assert ids(client.get(f"{A}/items?linked_to={a['id']}")) == {b["id"], c["id"]}  # not the source, not d
+    assert ids(client.get(f"{A}/items?linked_to={c['id']}")) == {a["id"]}  # other direction
+    assert ids(client.get(f"{A}/items?linked_to={d['id']}")) == set()
+    p1 = [i["id"] for i in client.get(f"{A}/items?linked_to={a['id']}&limit=1").json()["items"]]
+    p2 = [i["id"] for i in client.get(f"{A}/items?linked_to={a['id']}&limit=1&offset=1").json()["items"]]
+    assert len(p1) == len(p2) == 1 and set(p1 + p2) == {b["id"], c["id"]}
+    # archived stays linked (like /related); trashed drops out of both count and filter
+    client.patch(f"{A}/items/{b['id']}", json={"archived": True})
+    assert ids(client.get(f"{A}/items?linked_to={a['id']}")) == {b["id"], c["id"]}
+    client.delete(f"{A}/items/{c['id']}")
+    assert ids(client.get(f"{A}/items?linked_to={a['id']}")) == {b["id"]}
+    assert ids(client.get(f"{A}/items?linked_to={a['id']}&trash=true")) == set()
+    assert client.get(f"{A}/items/{a['id']}").json()["link_count"] == 1
+    client.post(f"{A}/items/{c['id']}/restore")
+    assert client.get(f"{A}/items/{a['id']}").json()["link_count"] == 2
+    client.delete(f"{A}/items/{a['id']}/related/{b['id']}")
+    assert ids(client.get(f"{A}/items?linked_to={a['id']}")) == {c["id"]}
+    # another user can neither see counts nor filter by my item
+    bi = bob.post(f"{A}/capture?sync=true", json={"text": "bobs"}).json()["id"]
+    assert ids(bob.get(f"{A}/items?linked_to={a['id']}")) == set()
+    assert bob.get(f"{A}/items").json()["items"][0]["link_count"] == 0
+    assert ids(bob.get(f"{A}/items?linked_to={bi}")) == set()

@@ -4,6 +4,7 @@ import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api"
 import { Auth } from "./Auth";
 import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
 import { ItemCard } from "./Card";
+import { shortLabel } from "./titles";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
 import { BulkBar } from "./Bulk";
@@ -57,7 +58,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const ctl = useRef<AbortController | null>(null), count = useRef(0);
   count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
-  const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
+  const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [linked, setLinked] = useState<{ id: number; label: string } | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
   const [tour, setTour] = useState(() => localStorage.getItem("tourSeen") !== "1");
   const closeTour = () => { localStorage.setItem("tourSeen", "1"); setTour(false); };
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
@@ -81,7 +82,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
   const badRange = !!start && !!end && end < start;
   const tag = sel.join(","); // stable dependency key
-  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash", page: page ?? undefined };
+  const filter: Filter = { kind, source, tags: sel, match, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash", page: page ?? undefined, linked_to: linked?.id };
   const isFeed = !["reminders", "ask", "settings", "help"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
@@ -92,7 +93,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
       .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();
-  }, [view, page, tag, match, kind, source, start, end, badRange, dq]);
+  }, [view, page, linked?.id, tag, match, kind, source, start, end, badRange, dq]);
   const loadMore = () => {
     ctl.current?.abort();
     const c = ctl.current = new AbortController();
@@ -148,13 +149,17 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     return () => { window.removeEventListener("dragenter", enter); window.removeEventListener("dragleave", leave); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
   }, []);
 
-  const pick = (n: string, add = multi) => setSel((p) => (add ? (p.includes(n) ? p.filter((x) => x !== n) : [...p, n]) : [n]));
+  const pick = (n: string, add = multi) => { setLinked(null); setSel((p) => (add ? (p.includes(n) ? p.filter((x) => x !== n) : [...p, n]) : [n])); };
   const toggleHide = (t: TagInfo) => api.updateTag(t.id, { hidden: !t.hidden }).then(loadTags).catch((e) => toast({ msg: errMsg(e) }));
   const hiddenSet = new Set(tags.filter((t) => t.hidden).map((t) => t.name));
   const treeTags = [...tags].sort((a, b) => (a.name.replace(/\//g, "\0") < b.name.replace(/\//g, "\0") ? -1 : 1));
   const barTags = treeTags.filter((t) => showHidden || !t.hidden || sel.includes(t.name));
   const hasHidden = tags.some((t) => t.hidden);
-  const go = (v: View) => { setView(v); setSel([]); setPage(null); setOpen(null); };
+  const go = (v: View) => { setView(v); setSel([]); setPage(null); setLinked(null); setOpen(null); };
+  const showLinked = (it: Item) => { // enter with all other filters cleared so every linked item shows
+    go("all"); setQ(""); setDq(""); setKind(""); setSource(""); setStart(""); setEnd(""); setSheet(false);
+    setLinked({ id: it.id, label: shortLabel(it) });
+  };
   const home = () => { go("all"); setQ(""); setDq(""); setKind(""); setSource(""); setStart(""); setEnd(""); setSheet(false); };
   const exitSelect = () => { setSelecting(false); setPicked([]); };
   const dropOnPage = (pid: number, e: React.DragEvent) => {
@@ -188,10 +193,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
 
   const shown = sort === "old" ? [...items].reverse() : items;
-  const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings", help: "Help" }[view as "ask"];
+  const title = linked ? "Linked items" : page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings", help: "Help" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
-  const isHome = view === "all" && !sel.length && page === null;
+  const isHome = view === "all" && !sel.length && page === null && !linked;
   const navOn = (v: View) => v === "all" ? isHome : view === v && !sel.length;
   const navGo = (v: View) => v === "all" ? home() : go(v);
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
@@ -239,7 +244,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           </div>
           {pages.map((g) => (
             <div key={g.id} className="group flex items-center">
-              <button aria-current={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}
+              <button aria-current={page === g.id} onClick={() => { setView("all"); setSel([]); setLinked(null); setPage(g.id); }}
                 onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-elestash-item")) { e.preventDefault(); setDropOn(g.id); } }}
                 onDragLeave={() => setDropOn(null)} onDrop={(e) => dropOnPage(g.id, e)}
                 className={`flex min-h-9 flex-1 items-center gap-2 rounded-lg px-3 text-[15px] ${page === g.id ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"} ${dropOn === g.id ? "ring-2 ring-[var(--accent)]" : ""}`}>
@@ -271,7 +276,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                   <>
                     {NAV.map(([v, l]) => <Chip key={v} on={navOn(v)} onClick={() => navGo(v)}>{l}</Chip>)}
                     {barTags.map((t) => <Chip key={t.id} on={sel.includes(t.name)} dim={!!t.hidden} onClick={() => { setView("all"); pick(t.name, multi); }}>#{t.name}</Chip>)}
-                    {pages.map((g) => <Chip key={`p${g.id}`} on={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}>{g.name}</Chip>)}
+                    {pages.map((g) => <Chip key={`p${g.id}`} on={page === g.id} onClick={() => { setView("all"); setSel([]); setLinked(null); setPage(g.id); }}>{g.name}</Chip>)}
                     <Chip on={multi} onClick={() => setMulti(!multi)}>Select several</Chip>
                     {hasHidden && <Chip on={showHidden} onClick={() => setShowHidden(!showHidden)}>Show hidden</Chip>}
                     <span className="mx-1 h-5 w-px shrink-0 bg-line" />
@@ -304,6 +309,14 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             {view === "help" && <HelpView onTour={() => setTour(true)} />}
             {isFeed && (
               <>
+                {linked && (
+                  <p className="flex items-center gap-2 px-1 text-sm text-mute">
+                    <button type="button" onClick={() => setLinked(null)} aria-label={`Clear filter: linked to ${linked.label}`} title="Clear linked filter"
+                      className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full bg-accent/10 pl-3 pr-2 text-accent">
+                      <span className="truncate" title={`Linked to: ${linked.label}`}>Linked to: {linked.label}</span><X size={14} aria-hidden="true" />
+                    </button>
+                  </p>
+                )}
                 {sel.length > 0 && (
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm text-mute">
                     Filtering by {sel.map((x) => `#${x}`).join(", ")}
@@ -321,7 +334,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                     <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} roomy={layout === "list"} selecting={selecting} selected={picked.includes(it.id)}
                       onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
                       onMove={ordered && canOrder ? (d) => step(it, d) : undefined} onDropItem={ordered && canOrder ? (d) => reorder(d, it.id) : undefined}
-                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onRestored={() => { load(); loadTags(); }} onTag={(n) => { setView("all"); pick(n); }} />
+                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onRestored={() => { load(); loadTags(); }} onTag={(n) => { setView("all"); pick(n); }} onLinked={() => showLinked(it)} />
                   );
                   if (layout === "board") return <BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} />;
                   if (layout === "calendar") return <CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} />;
@@ -330,7 +343,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 })()}
                 {!loading && !items.length && (
                   <div className="py-16 text-center text-mute">
-                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !sel.length ? "Your library is empty. Stash something above." : "Nothing here."}
+                    <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : linked ? "No linked items remain. Clear the filter to go back." : view === "all" && !sel.length ? "Your library is empty. Stash something above." : "Nothing here."}
                   </div>
                 )}
                 {more && <button className="btn mx-auto my-3 block text-sm text-accent" onClick={loadMore}>Load more</button>}

@@ -108,13 +108,13 @@ async def create_item(request: Request, sync: bool = False, p: Principal = Depen
 def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(default=[]),
                match: str = Query("any", pattern="^(any|all)$"), no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
                archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
-               date: str | None = None, page: int | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               date: str | None = None, page: int | None = None, linked_to: int | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
     tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
     f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
-             trash=trash, kind=kind, source=source, page=page)
+             trash=trash, kind=kind, source=source, page=page, linked_to=linked_to)
     if start or end:  # explicit range wins over a date phrase
         try:
             f["start"], f["end"] = search.parse_date_bounds(start, end, tz=user_tz(state, p.user_id))
