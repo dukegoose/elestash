@@ -199,3 +199,26 @@ def test_csp_and_permissions_policy_headers(client):
     assert "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert "camera=()" in r.headers["permissions-policy"] and "microphone=(self)" in r.headers["permissions-policy"]
+
+
+class _Chunks(httpx.SyncByteStream):
+    def __init__(self, chunks):
+        self.chunks, self.read, self.closed = chunks, 0, False
+
+    def __iter__(self):
+        for c in self.chunks:
+            self.read += 1
+            yield c
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("max_bytes,expected,reads", [(5, b"abcde", 2), (6, b"abcdef", 2), (0, b"", 0)])
+def test_safe_post_stops_reading_at_max_bytes(monkeypatch, max_bytes, expected, reads):
+    _mock(monkeypatch, {"push.example": ["93.184.216.34"]})
+    stream = _Chunks([b"abc", b"def", b"ghi", b"jkl"])
+    t = httpx.MockTransport(lambda req: httpx.Response(201, stream=stream))
+    r = security.safe_post("https://push.example/x", b"{}", {}, max_bytes=max_bytes, transport=t)
+    assert (r.status_code, r.content) == (201, expected)
+    assert stream.read == reads and stream.closed

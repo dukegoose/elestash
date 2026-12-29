@@ -4,6 +4,10 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Item list refresh and push response limit
+- Fixed: the item list refresh failed once more than 200 items were loaded. It now refetches in pages of up to 200.
+- Web Push responses are no longer read past the size cap; reading stops once the limit is reached.
+
 ### Extension links in Settings
 - Settings → Browser extension has **Download extension** and **Install steps** links above the pairing code controls.
 

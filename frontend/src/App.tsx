@@ -10,6 +10,7 @@ import { BulkBar } from "./Bulk";
 import { Logo, ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
 import { HelpView, PrintButton, Tour } from "./Extras";
+import { fetchAll } from "./fetchAll";
 import { AskView, RemindersView, SettingsView } from "./Views";
 
 type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
@@ -87,7 +88,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     ctl.current?.abort();
     const c = ctl.current = new AbortController();
     // Refetch everything already loaded (polls shouldn't collapse extra pages).
-    api.items(filter, dq, Math.max(count.current, PAGE_SIZE), 0, c.signal)
+    fetchAll((l, o) => api.items(filter, dq, l, o, c.signal), Math.max(count.current, PAGE_SIZE), c.signal)
       .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
       .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();

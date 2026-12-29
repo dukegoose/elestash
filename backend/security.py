@@ -218,7 +218,14 @@ def safe_post(url: str, content: bytes, headers: dict, *, timeout: float = 10, m
     pinned = p._replace(netloc=f"[{ip}]" if ":" in ip else ip).geturl()
     with httpx.Client(follow_redirects=False, timeout=timeout, transport=transport) as c:
         with c.stream("POST", pinned, content=content, headers={**headers, "Host": p.netloc}, extensions={"sni_hostname": host}) as r:
-            body = b"".join(r.iter_bytes())[:max_bytes]
+            buf = bytearray()
+            it = r.iter_bytes()
+            while len(buf) < max_bytes:  # max_bytes=0 reads nothing
+                chunk = next(it, None)
+                if chunk is None:
+                    break
+                buf += chunk[:max_bytes - len(buf)]
+            body = bytes(buf)
             return httpx.Response(r.status_code, headers=r.headers, content=body, request=r.request)
 
 
