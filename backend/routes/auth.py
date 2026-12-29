@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from .. import security
 from ..deps import Principal, check_origin, get_state, principal, require, session_user
 from ..service import AppState
+from .users import NAME_RE
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 _DUMMY = security.hash_password("dummy-password-for-timing")
@@ -42,6 +43,8 @@ def setup_status(state: AppState = Depends(get_state)):
 @router.post("/setup", status_code=201)
 def setup(body: Creds, request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
+    if not NAME_RE.fullmatch(body.username.strip()):
+        raise HTTPException(422, "username may only contain letters, digits, . _ @ - (max 64)")
     if len(body.password) < 10:
         raise HTTPException(422, "password must be at least 10 characters")
     with state.repo.lock:  # first-run only; atomic with the insert
@@ -56,7 +59,7 @@ def setup(body: Creds, request: Request, resp: Response, state: AppState = Depen
 def login(body: Creds, request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
     ip = request.client.host if request.client else "?"
-    keys = [f"ip:{ip}", f"user:{body.username.lower()}"]
+    keys = [f"ip:{ip}", f"user:{body.username.strip().lower()}"]
     if any(state.limiter.blocked(k) for k in keys):
         raise HTTPException(429, "too many failed attempts; try again later")
     u = state.repo.get_user_by_name(body.username.strip())

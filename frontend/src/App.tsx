@@ -15,7 +15,8 @@ const NAV: [View, string, typeof Inbox][] = [
   ["archived", "Archived", Archive], ["trash", "Trash", Trash2], ["notag", "No Tag", TagIcon],
 ];
 const KINDS = ["note", "checklist", "link", "image", "voice", "video", "file"];
-const SOURCES = ["web", "ios", "email", "telegram", "slack"];
+const PAGE_SIZE = 50;
+const SOURCES = ["web", "shortcut", "email", "telegram", "slack"];
 const DATE_HINT = /\b(today|yesterday|this week|last week|this month|last month|last \d+ days)\b/i;
 const useDesktop = () => {
   const [d, setD] = useState(() => matchMedia("(min-width:1024px)").matches);
@@ -44,10 +45,12 @@ export function App() {
 
 function Shell({ onLogout }: { onLogout: () => void }) {
   const toast = useToast(), desktop = useDesktop();
-  const [view, setView] = useState<View>("all"), [tag, setTag] = useState(""), [kind, setKind] = useState(""), [source, setSource] = useState("");
+  const [view, setView] = useState<View>("all"), [tag, setTag] = useState(""), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
   const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
   const [density, setDensityL] = useLocal("density", "normal");
-  const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true), [more, setMore] = useState(false);
+  const ctl = useRef<AbortController | null>(null), count = useRef(0);
+  count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
@@ -66,17 +69,31 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 
   const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); }, []);
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
-  const filter: Filter = { kind, source, tag, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
+  const badRange = !!start && !!end && end < start;
+  const filter: Filter = { kind, source, tag, start: badRange ? undefined : start, end: badRange ? undefined : end, no_tag: view === "notag", pinned: view === "pinned", archived: view === "archived", trash: view === "trash" };
   const isFeed = !["reminders", "ask", "settings"].includes(view);
   const load = useCallback(() => {
     if (!isFeed) return;
-    api.items(filter, dq).then(setItems).catch((e) => toast({ msg: errMsg(e) })).finally(() => setLoading(false));
+    ctl.current?.abort();
+    const c = ctl.current = new AbortController();
+    // Refetch everything already loaded (polls shouldn't collapse extra pages).
+    api.items(filter, dq, Math.max(count.current, PAGE_SIZE), 0, c.signal)
+      .then((r) => { setItems(r); setMore(r.length >= PAGE_SIZE && r.length % PAGE_SIZE === 0); setLoading(false); })
+      .catch((e) => { if (e?.name === "AbortError") return; toast({ msg: errMsg(e) }); setLoading(false); });
     loadTags(); loadRem();
-  }, [view, tag, kind, source, dq]);
-  useEffect(() => { setLoading(true); load(); }, [load]);
+  }, [view, tag, kind, source, start, end, badRange, dq]);
+  const loadMore = () => {
+    ctl.current?.abort();
+    const c = ctl.current = new AbortController();
+    api.items(filter, dq, PAGE_SIZE, count.current, c.signal)
+      .then((r) => { setItems((p) => [...p, ...r.filter((x) => !p.some((y) => y.id === x.id))]); setMore(r.length === PAGE_SIZE); })
+      .catch((e) => { if (e?.name !== "AbortError") toast({ msg: errMsg(e) }); });
+  };
+  useEffect(() => () => ctl.current?.abort(), []);
+  useEffect(() => { setLoading(true); setItems([]); count.current = 0; load(); }, [load]);
   // Poll while the worker is still transcribing / fetching.
   const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");
-  useEffect(() => { if (!busy) return; const t = setInterval(load, 4000); return () => clearInterval(t); }, [busy, load]);
+  useEffect(() => { if (!busy) return; const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [busy, load]);
 
   // Share target + shortcuts
   useEffect(() => {
@@ -190,6 +207,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 )}
                 <Select label="Type" value={kind} set={setKind} opts={KINDS} />
                 <Select label="Source" value={source} set={setSource} opts={SOURCES} />
+                <DateRange start={start} end={end} setStart={setStart} setEnd={setEnd} bad={badRange} />
                 <span className="ml-auto flex shrink-0 gap-2">
                   <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
                   <button className="btn !min-h-8" onClick={() => setDensity(density === "compact" ? "normal" : "compact")} aria-label="Toggle card density">{density === "compact" ? "Compact" : "Normal"}</button>
@@ -219,7 +237,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                     <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !tag ? "Your library is empty. Stash something above." : "Nothing here."}
                   </div>
                 )}
-                {items.length >= 200 && <p className="py-3 text-center text-xs text-mute">Showing the 200 most relevant items. Refine your search to see more.</p>}
+                {more && <button className="btn mx-auto my-3 block text-sm text-accent" onClick={loadMore}>Load more</button>}
               </>
             )}
           </div>
@@ -269,6 +287,32 @@ const Select = ({ label, value, set, opts }: { label: string; value: string; set
     <option value="">{label}: any</option>{opts.map((o) => <option key={o} value={o}>{o}</option>)}
   </select>
 );
+const fmtDay = (d: string) => new Date(d + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const dateInput = "min-h-10 min-w-0 flex-1 rounded-lg bg-sunk px-2 [color-scheme:light] dark:[color-scheme:dark]";
+function DateRange({ start, end, setStart, setEnd, bad }: { start: string; end: string; setStart: (v: string) => void; setEnd: (v: string) => void; bad: boolean }) {
+  const [open, setOpen] = useState(false), on = !!(start || end);
+  const label = start && end ? `${fmtDay(start)} – ${fmtDay(end)}` : start ? `From ${fmtDay(start)}` : end ? `Until ${fmtDay(end)}` : "Date";
+  const clear = () => { setStart(""); setEnd(""); };
+  return (
+    <>
+      <span className={`inline-flex min-h-9 shrink-0 items-center rounded-full ${on ? "bg-accent text-white" : "bg-sunk"}`}>
+        <button className="min-h-9 pl-3 pr-3" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
+        {on && <button className="min-h-9 pr-3" aria-label="Clear date range" onClick={clear}><X size={14} /></button>}
+      </span>
+      {open && (
+        <div className="fixed inset-x-3 top-28 z-30 mx-auto flex max-w-sm flex-wrap items-center gap-2 rounded-xl border border-line bg-card p-3 shadow-lg">
+          <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs text-mute">From
+            <input type="date" className={dateInput} value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} /></label>
+          <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs text-mute">To
+            <input type="date" className={dateInput} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} /></label>
+          {bad && <p className="w-full text-xs text-[#FF3B30]">End date is before the start date.</p>}
+          <button className="btn !min-h-9" onClick={clear}>Clear</button>
+          <button className="btn !min-h-9 ml-auto" onClick={() => setOpen(false)}>Done</button>
+        </div>
+      )}
+    </>
+  );
+}
 const Tab = ({ on, icon: I, label, onClick, badge }: { on: boolean; icon: typeof Inbox; label: string; onClick: () => void; badge?: number }) => (
   <button onClick={onClick} aria-current={on} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${on ? "text-accent" : "text-mute"}`}>
     <I size={22} />{label}

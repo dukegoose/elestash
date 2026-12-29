@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -25,7 +26,8 @@ def is_video_url(url: str) -> bool:
 
 # ---------- documents ----------
 def extract_text_file(path) -> str:
-    return Path(path).read_text(encoding="utf-8", errors="replace")[:MAX_TEXT_CHARS]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read(MAX_TEXT_CHARS)
 
 
 def extract_pdf(path) -> str:
@@ -62,16 +64,17 @@ class Transcriber:
             return self._m
 
     def transcribe(self, path) -> str:
-        import numpy as np
-        proc = subprocess.run(
-            ["ffmpeg", "-loglevel", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"],
-            check=True, capture_output=True, timeout=600,
-        )
-        audio = np.frombuffer(proc.stdout, dtype=np.float32)
-        if audio.size == 0:
-            return ""
-        segs, _ = self._model().transcribe(audio, vad_filter=True)
-        return " ".join(s.text.strip() for s in segs).strip()
+        with tempfile.TemporaryDirectory() as td:  # decode to disk, not RAM: float32 PCM of a long file is huge
+            wav = os.path.join(td, "a.wav")
+            subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", "-t", str(MAX_VIDEO_MINUTES * 60),
+                 "-acodec", "pcm_s16le", "-f", "wav", wav],
+                check=True, capture_output=True, timeout=600,
+            )
+            if not os.path.exists(wav) or os.path.getsize(wav) <= 44:  # 44 = bare WAV header
+                return ""
+            segs, _ = self._model().transcribe(wav, vad_filter=True)
+            return " ".join(s.text.strip() for s in segs).strip()
 
 
 # ---------- links ----------
@@ -94,7 +97,16 @@ def link_preview(url: str) -> dict:
     title = meta("og:title", "twitter:title") or (soup.title.string.strip() if soup.title and soup.title.string else "")
     import trafilatura
     text = (trafilatura.extract(html, include_comments=False, include_tables=False) or "")[:MAX_TEXT_CHARS]
-    return {"title": title, "description": meta("og:description", "description"), "image": meta("og:image"), "text": text}
+    image = meta("og:image")
+    if image:
+        image = urljoin(url, image)
+        try:
+            if urlsplit(image).scheme not in ("http", "https"):
+                raise security.SSRFError("bad scheme")
+            security.check_url(image)
+        except (security.SSRFError, ValueError):
+            image = ""
+    return {"title": title, "description": meta("og:description", "description"), "image": image, "text": text}
 
 
 def _vtt_to_text(vtt: str) -> str:

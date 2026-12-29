@@ -1,3 +1,5 @@
+import json
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -41,6 +43,8 @@ def put_settings(body: PrefsIn, p: Principal = Depends(require("admin")), state:
             ZoneInfo(body.timezone)
         except (ZoneInfoNotFoundError, ValueError):
             raise HTTPException(422, "unknown timezone")
+    if body.preferences is not None and len(json.dumps(body.preferences)) > 16 * 1024:
+        raise HTTPException(422, "preferences too large (16 KB max)")
     cur = state.repo.prefs(p.user_id)
     cur.update(body.model_dump(exclude_none=True))
     state.repo.set_prefs(p.user_id, cur)
@@ -54,6 +58,15 @@ def put_connector(name: str, body: dict, p: Principal = Depends(require_admin), 
     for k, prefix in (("bot_token", "xoxb-"), ("app_token", "xapp-")):
         if name == "slack" and body.get(k) and not str(body[k]).startswith(prefix):
             raise HTTPException(422, f"Slack {k.replace('_', ' ')} should start with {prefix}")
+    for k, lo, hi in (("port", 1, 65535), ("smtp_port", 1, 65535), ("poll_seconds", 30, 86400)):
+        if k in body and body[k] not in (None, ""):
+            v = body[k]
+            if isinstance(v, bool) or not isinstance(v, (int, str)) or not str(v).strip().isdigit() or not lo <= int(v) <= hi:
+                raise HTTPException(422, f"{k} must be an integer between {lo} and {hi}")
+    if name == "ai" and body.get("base_url"):
+        u = urlsplit(str(body["base_url"]).strip())
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise HTTPException(422, "base_url must start with http:// or https:// and include a host")
     save_connector_config(state, name, body)  # secrets encrypted; empty secret keeps the stored one
     return public_connector_config(state, name)
 

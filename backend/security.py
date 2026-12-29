@@ -8,7 +8,7 @@ import secrets
 import socket
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -57,7 +57,11 @@ def origin_ok(method: str, headers, host: str) -> bool:
         return True
     origin = headers.get("origin")
     if origin:
-        return origin != "null" and urlsplit(origin).netloc == host
+        return origin != "null" and urlsplit(origin).netloc.lower() == host.lower()
+    referer = headers.get("referer")
+    if referer:
+        n = urlsplit(referer).netloc.lower()
+        return bool(n) and n == host.lower()
     return headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none")
 
 
@@ -65,19 +69,29 @@ def origin_ok(method: str, headers, host: str) -> bool:
 class RateLimiter:
     def __init__(self, max_fails: int = 5, window: int = 300):
         self.max, self.window = max_fails, window
-        self._f: dict[str, deque] = defaultdict(deque)
+        self._f: dict[str, deque] = {}
+        self.max_keys = 10000
 
     def _prune(self, key):
-        q, now = self._f[key], time.monotonic()
+        q, now = self._f.get(key), time.monotonic()
+        if q is None:
+            return deque()
         while q and now - q[0] > self.window:
             q.popleft()
+        if not q:
+            del self._f[key]
         return q
 
     def blocked(self, key: str) -> bool:
         return len(self._prune(key)) >= self.max
 
     def fail(self, key: str):
-        self._prune(key).append(time.monotonic())
+        self._prune(key)
+        if key not in self._f:
+            while len(self._f) >= self.max_keys:
+                del self._f[next(iter(self._f))]  # oldest-inserted key
+            self._f[key] = deque()
+        self._f[key].append(time.monotonic())
 
     def reset(self, key: str):
         self._f.pop(key, None)
@@ -144,7 +158,11 @@ def check_url(url: str) -> tuple[str, list[str]]:
         raise SSRFError("only http(s) URLs are allowed")
     if p.username or p.password:
         raise SSRFError("credentials in URL not allowed")
-    port = p.port or (443 if p.scheme == "https" else 80)
+    try:
+        port = p.port
+    except ValueError as e:
+        raise SSRFError("invalid port") from e
+    port = port or (443 if p.scheme == "https" else 80)
     ips = resolve_host(p.hostname, port)
     if not ips or any(_ip_blocked(i) for i in ips):
         raise SSRFError("URL resolves to a non-public address")
@@ -172,7 +190,7 @@ def safe_fetch(url: str, *, max_bytes: int = 5_000_000, timeout: float = 15, max
                     url = urljoin(url, r.headers["location"])
                     continue
                 buf = bytearray()
-                for chunk in r.iter_bytes():
+                for chunk in r.iter_bytes(chunk_size=65536):
                     buf += chunk
                     if len(buf) > max_bytes:
                         raise SSRFError("response too large")

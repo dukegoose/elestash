@@ -12,11 +12,17 @@ export const TagChip = ({ t, onClick }: { t: Tag; onClick?: () => void }) => (
 /** Lazily fetches a protected file so it can be shown in an iframe (the media route sends a sandbox CSP + frame deny). */
 export function PdfViewer({ url }: { url: string }) {
   const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let u = "";
-    fetch(url, { credentials: "same-origin" }).then((r) => r.blob()).then((b) => { u = URL.createObjectURL(b); setSrc(u); }).catch(() => {});
-    return () => { if (u) URL.revokeObjectURL(u); };
+    let u = "", cancelled = false;
+    setSrc(""); setFailed(false);
+    fetch(url, { credentials: "same-origin" })
+      .then((r) => { if (!r.ok) throw new Error("failed"); return r.blob(); })
+      .then((b) => { u = URL.createObjectURL(b); if (cancelled) URL.revokeObjectURL(u); else setSrc(u); })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; if (u) URL.revokeObjectURL(u); };
   }, [url]);
+  if (failed) return <p className="text-sm text-mute">Couldn't load this PDF.</p>;
   return src ? <iframe src={src} title="PDF" className="h-[70vh] w-full rounded-lg border border-line" /> : <p className="text-sm text-mute">Loading PDF…</p>;
 }
 
@@ -60,7 +66,7 @@ export function LinkCard({ item }: { item: Item }) {
   return (
     <a href={item.url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
       className="mt-2 flex overflow-hidden rounded-xl border border-line bg-sunk">
-      {m.image && <img src={m.image} alt="" referrerPolicy="no-referrer" loading="lazy" className="h-24 w-24 shrink-0 object-cover" onError={(e) => (e.currentTarget.style.display = "none")} />}
+      {typeof m.image === "string" && /^https?:\/\//i.test(m.image) && <img src={m.image} alt="" referrerPolicy="no-referrer" loading="lazy" className="h-24 w-24 shrink-0 object-cover" onError={(e) => (e.currentTarget.style.display = "none")} />}
       <div className="min-w-0 p-3">
         <div className="truncate text-sm font-medium">{m.title || item.title || host(item.url)}</div>
         {m.description && <div className="line-clamp-2 text-xs text-mute">{m.description}</div>}

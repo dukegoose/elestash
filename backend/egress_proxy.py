@@ -2,7 +2,7 @@
 
 Every CONNECT / plain-HTTP request is resolved here, refused (403) if any address is non-public,
 and then connected to the validated IP directly so DNS cannot change between check and connect."""
-import select
+import selectors
 import socket
 import socketserver
 import threading
@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from . import security
 
 ALLOWED_PORTS = (80, 443)
+MAX_HEADERS = 100
+MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_HTTP_BYTES = 200 * 1024 * 1024  # cap on a plain-HTTP response; HTTPS tunnels are opaque (yt-dlp max_filesize applies)
 HOP_BY_HOP = {"proxy-connection", "proxy-authorization", "proxy-authenticate", "connection", "keep-alive",
               "te", "trailer", "transfer-encoding", "upgrade"}
@@ -52,6 +54,7 @@ class _Handler(socketserver.StreamRequestHandler):
     timeout = 60
 
     def _reply(self, code: int, msg: str):
+        msg = msg.replace("\r", " ").replace("\n", " ")
         body = msg.encode()
         self.wfile.write(f"HTTP/1.1 {code} {msg}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
@@ -63,6 +66,8 @@ class _Handler(socketserver.StreamRequestHandler):
             while (h := self.rfile.readline(65537).decode("latin-1").rstrip("\r\n")):
                 k, _, v = h.partition(":")
                 headers.append((k.strip(), v.strip()))
+                if len(headers) > MAX_HEADERS:
+                    raise Blocked("too many headers")
             if method == "CONNECT":
                 host, port = _split_hostport(target)
                 up = connect_checked(host, port)
@@ -74,7 +79,11 @@ class _Handler(socketserver.StreamRequestHandler):
             if p.scheme != "http" or not p.hostname:
                 raise Blocked("only absolute http:// proxy requests are supported")
             up = connect_checked(p.hostname, p.port or 80)
-            self._forward(up, method, p, headers)
+            try:
+                self._forward(up, method, p, headers)
+            except BaseException:
+                up.close()  # _relay closes it itself; double close is harmless
+                raise
         except Blocked as e:
             self._reply(403, f"Forbidden: {e}")
         except (OSError, ValueError):
@@ -84,10 +93,13 @@ class _Handler(socketserver.StreamRequestHandler):
                 pass
 
     def _relay(self, up: socket.socket, limit: int | None = None):
-        socks, sent = [self.connection, up], 0
+        sent = 0
+        sel = selectors.DefaultSelector()
+        sel.register(self.connection, selectors.EVENT_READ)
+        sel.register(up, selectors.EVENT_READ)
         try:
             while True:
-                r, _, _ = select.select(socks, [], [], 60)
+                r = [k.fileobj for k, _ in sel.select(60)]
                 if not r:
                     return
                 for s in r:
@@ -100,6 +112,7 @@ class _Handler(socketserver.StreamRequestHandler):
                         if limit and sent > limit:
                             return
         finally:
+            sel.close()
             up.close()
 
     def _forward(self, up: socket.socket, method: str, p, headers):
@@ -107,10 +120,16 @@ class _Handler(socketserver.StreamRequestHandler):
         drop = HOP_BY_HOP | {"host"}
         out = [f"{method} {path} HTTP/1.1", f"Host: {p.netloc.rsplit('@', 1)[-1]}", "Connection: close"]
         out += [f"{k}: {v}" for k, v in headers if k.lower() not in drop]
+        n = int(next((v for k, v in headers if k.lower() == "content-length"), 0) or 0)  # ValueError -> 502
+        if not 0 <= n <= MAX_BODY_BYTES:
+            raise Blocked("request body too large")
         up.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
-        n = int(next((v for k, v in headers if k.lower() == "content-length"), 0) or 0)
-        if n:
-            up.sendall(self.rfile.read(n))
+        while n > 0:
+            chunk = self.rfile.read(min(65536, n))
+            if not chunk:
+                break
+            up.sendall(chunk)
+            n -= len(chunk)
         # the response is relayed verbatim (upstream sends Connection: close); only upstream->client bytes are capped
         self._relay(up, limit=MAX_HTTP_BYTES)
 

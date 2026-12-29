@@ -24,10 +24,10 @@ export class ApiError extends Error {
   constructor(public status: number, msg: string) { super(msg); }
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const isForm = body instanceof FormData;
   const r = await fetch(path, {
-    method, credentials: "same-origin",
+    method, credentials: "same-origin", signal,
     headers: body !== undefined && !isForm ? { "Content-Type": "application/json" } : undefined,
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
@@ -42,7 +42,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   }
   return r.json();
 }
-const get = <T,>(p: string) => req<T>("GET", p);
+const get = <T,>(p: string, signal?: AbortSignal) => req<T>("GET", p, undefined, signal);
 const qs = (o: Record<string, any>) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== "" && v !== null && v !== false) p.set(k, String(v));
@@ -50,7 +50,7 @@ const qs = (o: Record<string, any>) => {
   return s ? "?" + s : "";
 };
 
-export type Filter = { kind?: string; source?: string; tag?: string; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean };
+export type Filter = { kind?: string; source?: string; tag?: string; no_tag?: boolean; pinned?: boolean; archived?: boolean; trash?: boolean; start?: string; end?: string };
 
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
@@ -73,8 +73,8 @@ export const api = {
     req<{ id: number; name: string; scopes: string[]; token: string }>("POST", "/api/v1/auth/tokens", { name, scopes }),
   revokeToken: (id: number) => req("DELETE", `/api/v1/auth/tokens/${id}`),
 
-  items: (f: Filter, q: string, limit = 200) =>
-    get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit })).then((r) => r.items),
+  items: (f: Filter, q: string, limit = 50, offset = 0, signal?: AbortSignal) =>
+    get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit, offset }), signal).then((r) => r.items),
   item: (id: number) => get<Item>(`/api/v1/items/${id}`),
   capture: (fd: FormData) => req<Item>("POST", "/api/v1/capture", fd),
   patch: (id: number, b: Partial<Pick<Item, "title" | "body" | "pinned" | "done" | "archived" | "local_only">> & { tags?: string[] }) =>

@@ -22,12 +22,19 @@ from .worker import Worker
 DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; "
+       "media-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+
+
 class SecurityHeaders(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         r = await call_next(request)
         r.headers.setdefault("X-Content-Type-Options", "nosniff")
         r.headers.setdefault("X-Frame-Options", "DENY")
         r.headers.setdefault("Referrer-Policy", "same-origin")
+        r.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self), payment=(), usb=()")
+        if request.url.path not in ("/api/docs", "/api/openapi.json"):
+            r.headers.setdefault("Content-Security-Policy", CSP)
         if request.url.path.startswith("/api/"):  # per-user data must never sit in a shared browser/proxy cache
             r.headers["Cache-Control"] = "private, no-store"
         return r
@@ -59,6 +66,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
         for t in tasks:
             t.cancel()
         state.worker = None
+        state.repo.close()
 
     app = FastAPI(title="Elestash", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.cap = state

@@ -74,3 +74,14 @@ def test_scheduler_fires_due_and_delivers_telegram(client, state):
     assert deliver_due(state, lambda *a: sent.append(a)) == 0  # not re-sent
     assert [r["title"] for r in client.get("/api/v1/reminders?when=past").json()["reminders"]] == ["due now"]
     assert [r["title"] for r in client.get("/api/v1/reminders").json()["reminders"]] == ["later"]
+
+
+def test_parse_when_overflow_and_bad_tz():
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    assert parse_when("in 999999999999 days", now=now) is None
+    assert parse_when("tomorrow", now=now, tz="Not/AZone") is not None
+
+
+def test_date_range_bad_tz():
+    from backend.search import date_range
+    assert date_range("today", tz="Not/AZone") is not None

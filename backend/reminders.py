@@ -5,7 +5,7 @@ import re
 import smtplib
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 log = logging.getLogger("elestash.reminders")
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -27,7 +27,17 @@ def _clock(text: str):
 
 def parse_when(text: str, now: datetime | None = None, tz: str = "UTC") -> datetime | None:
     """Parse presets and plain language; returns an aware UTC datetime, or None if not understood."""
-    z = ZoneInfo(tz or "UTC")
+    try:
+        return _parse_when(text, now, tz)
+    except OverflowError:  # absurdly large relative interval
+        return None
+
+
+def _parse_when(text: str, now: datetime | None, tz: str) -> datetime | None:
+    try:
+        z = ZoneInfo(tz or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        z = UTC
     now = (now or datetime.now(UTC)).astimezone(z)
     t = text.strip().lower()
     clock = _clock(t)
@@ -94,7 +104,7 @@ def deliver_due(state, send_telegram=None) -> int:
         if mail.get("enabled") and mail.get("smtp_host") and any(to):
             try:
                 msg = EmailMessage()
-                msg["Subject"], msg["From"], msg["To"] = text, mail.get("username", ""), ", ".join(t for t in to if t)
+                msg["Subject"], msg["From"], msg["To"] = text.replace("\r", " ").replace("\n", " "), mail.get("username", ""), ", ".join(t for t in to if t)
                 msg.set_content(text)
                 with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
                     s.starttls()
@@ -115,6 +125,7 @@ async def scheduler_loop(state, interval=30):
             loop = asyncio.get_running_loop()
             await asyncio.to_thread(deliver_due, state, send)
             await asyncio.to_thread(state.purge_trash)
+            await asyncio.to_thread(state.repo.purge_expired_auth)
         except Exception:
             log.exception("scheduler tick failed")
         await asyncio.sleep(interval)

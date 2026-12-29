@@ -103,3 +103,33 @@ def test_non_video_host_rejected(monkeypatch):
     _resolve_to(monkeypatch, "93.184.216.34")
     with pytest.raises(security.SSRFError):
         media.process_video_link("https://example.com/v.mp4", None, 10)
+
+
+def _raw(port, payload: bytes) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(payload)
+        s.shutdown(socket.SHUT_WR)
+        out = b""
+        while chunk := s.recv(4096):
+            out += chunk
+    return out
+
+
+def test_proxy_rejects_too_many_headers_and_bad_content_length(monkeypatch):
+    port = egress_proxy.ensure_started()
+    many = b"".join(b"X-%d: 1\r\n" % i for i in range(150))
+    assert b" 403 " in _raw(port, b"GET http://example.com/ HTTP/1.1\r\n" + many + b"\r\n")
+    monkeypatch.setattr(egress_proxy, "connect_checked", lambda h, p: socket.socket())
+    for cl in (b"-5", b"999999999999"):
+        assert b" 403 " in _raw(port, b"POST http://example.com/ HTTP/1.1\r\nContent-Length: " + cl + b"\r\n\r\n")
+    assert b" 502 " in _raw(port, b"POST http://example.com/ HTTP/1.1\r\nContent-Length: abc\r\n\r\n")
+
+
+def test_reply_strips_crlf():
+    class H(egress_proxy._Handler):
+        def __init__(self):
+            import io
+            self.wfile = io.BytesIO()
+    h = H()
+    h._reply(403, "bad\r\nX-Evil: 1")
+    assert h.wfile.getvalue().split(b"\r\n")[0] == b"HTTP/1.1 403 bad  X-Evil: 1"

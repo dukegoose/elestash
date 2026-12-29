@@ -140,3 +140,42 @@ def test_telegram_media(tg, client):
     items = {i["kind"]: i for i in client.get("/api/v1/items").json()["items"]}
     assert tagnames(items["image"]) == {"telegram", "image", "pic"} and items["image"]["body"] == "look #pic"
     assert tagnames(items["voice"]) == {"telegram", "voice"} and items["voice"]["assets"][0]["filename"] == "voice.oga"
+
+
+def test_email_multiple_from_headers_rejected():
+    raw = mail()
+    dup = b"From: Evil <evil@bad.com>\r\n" + raw
+    assert imap_intake.parse_email(dup, ALLOW) is None
+    assert imap_intake.parse_email(raw, ALLOW) is not None
+
+
+def test_email_undecodable_body_does_not_crash():
+    raw = (b"From: me@example.com\r\nSubject: s\r\nContent-Type: text/plain; charset=nonsense-xyz\r\n"
+           b"Content-Transfer-Encoding: base64\r\n\r\n!!!notbase64\xff\r\n")
+    p = imap_intake.parse_email(raw, ALLOW)
+    assert p is not None and p.title == "s"
+
+
+def test_poll_skips_oversized_and_malformed(state, monkeypatch):
+    save_connector_config(state, "imap", {"enabled": True, "host": "h", "port": 993, "username": "u", "password": "p"})
+    fetched = []
+
+    class FakeIMAP:
+        def __init__(self, *a, **kw):
+            assert kw.get("timeout") == 30
+
+        def login(self, *a): pass
+        def select(self, *a): pass
+        def logout(self): pass
+        def search(self, *a): return "OK", [b"1 2"]
+        def store(self, *a): pass
+
+        def fetch(self, num, what):
+            if "SIZE" in what:
+                return "OK", [b"%s (RFC822.SIZE %d)" % (num, 10**9 if num == b"1" else 100)]
+            fetched.append(num)
+            return "OK", [b")"]  # malformed: no tuple
+
+    monkeypatch.setattr(imap_intake.imaplib, "IMAP4_SSL", FakeIMAP)
+    assert imap_intake.poll_once(state) == 0
+    assert fetched == [b"2"]

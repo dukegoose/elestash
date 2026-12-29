@@ -86,3 +86,66 @@ def test_semantic_search_zero_keyword_overlap(tmp_path):
     res = c.get("/api/v1/items", params={"q": q}).json()["items"]
     assert res and res[0]["id"] == passport["id"]
     assert c.get("/health").json()["models"]["embedding"]["loaded"] is True
+
+
+def _at(state, iid, ts):
+    state.repo.x("UPDATE items SET created_at=? WHERE id=?", ts, iid)
+
+
+def _bodies(c, qs):
+    r = c.get("/api/v1/items?" + qs)
+    assert r.status_code == 200, r.text
+    return sorted(i["body"] for i in r.json()["items"])
+
+
+@pytest.fixture
+def dated(cap, state):
+    for body, ts in [("before", "2026-12-09T23:59:59+00:00"), ("first", "2026-12-10T00:00:00+00:00"),
+                     ("endday", "2026-12-20T23:59:59+00:00"), ("after", "2026-12-21T00:00:00+00:00")]:
+        _at(state, cap(body)["id"], ts)
+
+
+def test_date_bounds_unit():
+    assert search.parse_date_bounds("2026-12-10", "2026-12-20") == ("2026-12-10T00:00:00+00:00", "2026-12-21T00:00:00+00:00")
+    assert search.parse_date_bounds(None, None) == (None, None)
+    assert search.parse_date_bounds("2026-12-10", None, "Nope/Zone")[0] == "2026-12-10T00:00:00+00:00"
+    with pytest.raises(ValueError):
+        search.parse_date_bounds("2026-12-5", None)
+
+
+def test_start_end_range(client, dated):
+    assert _bodies(client, "start=2026-12-10&end=2026-12-20") == ["endday", "first"]
+    assert _bodies(client, "start=2026-12-10") == ["after", "endday", "first"]
+    assert _bodies(client, "end=2026-12-20") == ["before", "endday", "first"]
+    assert _bodies(client, "start=2026-12-10&end=2026-12-20&date=today") == ["endday", "first"]  # explicit range wins
+
+
+def test_range_uses_user_timezone(client, cap, state):
+    _at(state, cap("late")["id"], "2026-12-11T03:00:00+00:00")  # Dec 10 22:00 in New York
+    assert _bodies(client, "start=2026-12-10&end=2026-12-10") == []
+    client.put("/api/v1/settings", json={"timezone": "America/New_York"})
+    assert _bodies(client, "start=2026-12-10&end=2026-12-10") == ["late"]
+    assert _bodies(client, "start=2026-12-11") == []
+
+
+@pytest.mark.parametrize("qs", ["start=2026-12-20&end=2026-12-10", "start=2026-13-40", "end=not-a-date", "start=2026-1-1"])
+def test_bad_range_422(client, qs):
+    assert client.get("/api/v1/items?" + qs).status_code == 422
+
+
+def test_range_with_keyword_search(client, cap, state):
+    _at(state, cap("invoice in range")["id"], "2026-12-15T12:00:00+00:00")
+    _at(state, cap("invoice out of range")["id"], "2026-11-01T12:00:00+00:00")
+    _at(state, cap("banana in range")["id"], "2026-12-15T12:00:00+00:00")
+    assert _bodies(client, "q=invoice&start=2026-12-01&end=2026-12-31") == ["invoice in range"]
+
+
+def test_range_isolated_between_users(client, app, cap, state):
+    from .test_multiuser import add_user
+    bob, bob_id = add_user(client, app)
+    _at(state, cap("alice secret invoice")["id"], "2026-12-15T12:00:00+00:00")
+    bid = bob.post("/api/v1/capture", data={"text": "bob invoice"}).json()["id"]
+    _at(state, bid, "2026-12-15T12:00:00+00:00")
+    for c, want in ((client, "alice secret invoice"), (bob, "bob invoice")):
+        assert _bodies(c, "start=2026-12-01&end=2026-12-31") == [want]
+        assert _bodies(c, "q=invoice&start=2026-12-01&end=2026-12-31") == [want]

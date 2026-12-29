@@ -35,16 +35,34 @@ def _reembed(state, iid, sync):  # iid already verified as the caller's
 
 
 # ---------- capture ----------
+MAX_FILES = 10
+MAX_TEXT = 500_000
+
+
+def _check_text(t: str):
+    if len(t) > MAX_TEXT:
+        raise HTTPException(422, f"text too long (max {MAX_TEXT} characters)")
+
+
 async def _parse_capture(request: Request, state: AppState) -> dict:
     limit = (state.settings.max_upload_mb + 5) * 1024 * 1024
-    if int(request.headers.get("content-length") or 0) > limit:
+    try:
+        clen = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        clen = -1
+    if clen < 0:
+        raise HTTPException(400, "invalid Content-Length")
+    if clen > limit:
         raise HTTPException(413, "request too large")
     ct = request.headers.get("content-type", "")
     if ct.startswith("multipart/form-data") or ct.startswith("application/x-www-form-urlencoded"):
         form = await request.form()
         files = [(f.filename or "file", f.content_type, f.file) for k in ("file", "files") for f in form.getlist(k)
                  if hasattr(f, "filename")]
+        if len(files) > MAX_FILES:
+            raise HTTPException(422, f"at most {MAX_FILES} files per request")
         tags = [t for raw in form.getlist("tags") for t in re.split(r"[,\s]+", str(raw)) if t]
+        _check_text(str(form.get("text") or ""))
         return dict(text=str(form.get("text") or ""), url=form.get("url") or None, title=form.get("title") or None, tags=tags,
                     source=str(form.get("source") or "web"), local_only=str(form.get("local_only", "")).lower() in ("1", "true", "yes"),
                     kind=form.get("kind") or None, files=files)
@@ -56,6 +74,7 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
     tags = j.get("tags") or []
     if isinstance(tags, str):
         tags = [t for t in re.split(r"[,\s]+", tags) if t]
+    _check_text(str(j.get("text") or ""))
     return dict(text=str(j.get("text") or ""), url=j.get("url"), title=j.get("title"), tags=tags, source=str(j.get("source") or "web"),
                 local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[])
 
@@ -86,13 +105,18 @@ async def create_item(request: Request, sync: bool = False, p: Principal = Depen
 @router.get("/items")
 def list_items(q: str = "", tag: str | None = None, no_tag: bool = False, pinned: bool | None = None, done: bool | None = None,
                archived: bool = False, trash: bool = False, kind: str | None = None, source: str | None = None,
-               date: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               date: str | None = None, start: str | None = None, end: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
     f = dict(tag=tag.lower().lstrip("#") if tag else None, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
              trash=trash, kind=kind, source=source)
-    if phrase:
+    if start or end:  # explicit range wins over a date phrase
+        try:
+            f["start"], f["end"] = search.parse_date_bounds(start, end, tz=user_tz(state, p.user_id))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    elif phrase:
         rng = search.date_range(phrase, tz=user_tz(state, p.user_id))
         if not rng:
             raise HTTPException(422, f"unknown date phrase '{phrase}'")
@@ -110,7 +134,7 @@ def get_item(iid: int, p: Principal = Depends(require("read")), state: AppState 
 
 class ItemPatch(BaseModel):
     title: str | None = Field(None, max_length=500)
-    body: str | None = None
+    body: str | None = Field(None, max_length=500_000)
     pinned: bool | None = None
     done: bool | None = None
     archived: bool | None = None
@@ -247,7 +271,7 @@ def convert(iid: int, body: Convert, sync: bool = False, p: Principal = Depends(
 def get_media(asset_id: str, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
     a = state.repo.get_asset(p.user_id, asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
     path = state.settings.upload_dir / a["stored_name"] if a else None
-    if not a or not path.is_file():
+    if not a or not path.is_file() or state.settings.upload_dir.resolve() not in path.resolve().parents:
         raise HTTPException(404, "not found")
     disp = "inline" if a["mime"].startswith(INLINE) else "attachment"
     return FileResponse(path, media_type=a["mime"], filename=a["original_name"], content_disposition_type=disp,

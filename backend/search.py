@@ -1,8 +1,8 @@
 """Hybrid search: FTS5 (BM25) + local ONNX embeddings (cosine) fused with Reciprocal Rank Fusion."""
 import re
 import threading
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 
@@ -30,11 +30,11 @@ class Embedder:
 
     def embed(self, texts: list[str]) -> np.ndarray:
         v = np.array(list(self._model().passage_embed(texts)), dtype=np.float32)
-        return v / np.linalg.norm(v, axis=1, keepdims=True)
+        return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
 
     def embed_query(self, q: str) -> np.ndarray:
         v = np.array(list(self._model().query_embed([q])), dtype=np.float32)
-        return (v / np.linalg.norm(v, axis=1, keepdims=True))[0]
+        return (v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12))[0]
 
 
 def fts_match(q: str) -> str:
@@ -53,12 +53,11 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
 def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0) -> list[int]:
     lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
     sem: list[int] = []
-    rows = repo.embedding_rows(uid, filters)
-    if rows:
+    ids, mat = repo.embedding_matrix(uid, filters)
+    if ids:
         try:
             qv = embedder.embed_query(q)
-            ids = [r[0] for r in rows]
-            sims = np.stack([r[1] for r in rows]) @ qv
+            sims = mat @ qv
             order = np.argsort(-sims)[:50]
             sem = [ids[i] for i in order if sims[i] >= SEMANTIC_MIN_SIM]
         except Exception:  # embedding model unavailable (offline first run): degrade to keyword-only
@@ -72,7 +71,10 @@ PHRASES = ["last 30 days", "last 7 days", "this month", "this week", "yesterday"
 
 def date_range(phrase: str, now: datetime | None = None, tz: str = "UTC") -> tuple[str, str] | None:
     """Return (start_iso, end_iso) in UTC for a supported phrase, else None."""
-    z = ZoneInfo(tz) if tz else timezone.utc
+    try:
+        z = ZoneInfo(tz) if tz else timezone.utc
+    except (ZoneInfoNotFoundError, ValueError):
+        z = timezone.utc
     now = (now or datetime.now(timezone.utc)).astimezone(z)
     day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     p = phrase.strip().lower()
@@ -94,6 +96,23 @@ def date_range(phrase: str, now: datetime | None = None, tz: str = "UTC") -> tup
         return None
     f = lambda d: d.astimezone(timezone.utc).isoformat(timespec="seconds")
     return f(a), f(b)
+
+
+def parse_date_bounds(start: str | None, end: str | None, tz: str = "UTC") -> tuple[str | None, str | None]:
+    """YYYY-MM-DD local days -> UTC [start, end) ISO bounds; the whole end day is included."""
+    def day(v):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ValueError(f"invalid date '{v}', expected YYYY-MM-DD")
+        return date.fromisoformat(v)
+    a, b = (day(v) if v else None for v in (start, end))
+    if a and b and b < a:
+        raise ValueError("end date cannot be before start date")
+    try:
+        z = ZoneInfo(tz or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        z = timezone.utc
+    f = lambda d: datetime(d.year, d.month, d.day, tzinfo=z).astimezone(timezone.utc).isoformat(timespec="seconds")
+    return (f(a) if a else None), (f(b + timedelta(days=1)) if b else None)
 
 
 def extract_date_phrase(query: str) -> tuple[str, str | None]:

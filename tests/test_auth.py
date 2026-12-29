@@ -101,3 +101,15 @@ def test_legacy_cookie_still_authenticates(client):
     client.cookies.clear()
     client.cookies.set(security.LEGACY_SESSION_COOKIE, tok)
     assert client.get("/api/v1/auth/me").status_code == 200
+
+
+def test_setup_rejects_bad_username(anon):
+    for bad in ("   ", "a b", "x/y"):
+        assert anon.post("/api/v1/auth/setup", json={"username": bad, "password": "correct horse battery"}).status_code == 422
+
+
+def test_login_limiter_ignores_whitespace_and_case(client, app):
+    for u in ("admin", " ADMIN ", "Admin  ", "\tadmin", "admin ", "aDmin"):
+        app.state.cap.limiter.fail(f"user:{u.strip().lower()}")
+    r = client.post("/api/v1/auth/login", json={"username": "  Admin", "password": "wrong-password"})
+    assert r.status_code == 429

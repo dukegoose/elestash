@@ -10,8 +10,8 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-SCHEMA_VERSION = 3
-# v2 = multi-user. v3 = chat pairing codes. AUTOINCREMENT so a deleted user's id is never handed to a new account.
+SCHEMA_VERSION = 4
+# v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL, created_at TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS ai_audit_logs(id INTEGER PRIMARY KEY, user_id INTEGER
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(title, body, content, tags, tokenize='porter unicode61');
 CREATE INDEX IF NOT EXISTS idx_items_user_created ON items(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id, status, due_at);
+CREATE INDEX IF NOT EXISTS idx_assets_item ON assets(item_id);
+CREATE INDEX IF NOT EXISTS idx_checklist_item ON checklist_items(item_id);
+CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_items_feed ON items(user_id, deleted_at, archived, pinned DESC, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_items_status ON items(processing_status);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_connector_maps_user ON connector_maps(user_id);
 -- Defence in depth: the database itself refuses links between two users' rows.
 CREATE TRIGGER IF NOT EXISTS item_tags_same_user BEFORE INSERT ON item_tags
 WHEN (SELECT user_id FROM items WHERE id=NEW.item_id) IS NOT (SELECT user_id FROM tags WHERE id=NEW.tag_id)
@@ -112,6 +123,11 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
     return tags
 
 
+_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at"
+_FULL = "i." + _COLS.replace(", ", ", i.").replace("body,", "body, i.content,", 1)  # no embedding: _hydrate drops it
+_LIST = _FULL.replace("i.content", "substr(i.content, 1, 300) AS content")
+
+
 class Repo:
     """Every item/tag/reminder/asset method takes `uid` and filters on it in SQL: a row that belongs to someone
     else is indistinguishable from a missing one (routes turn that into 404)."""
@@ -124,6 +140,10 @@ class Repo:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA temp_store=MEMORY")
+        self._emb_cache: dict[int, tuple[list[int], np.ndarray]] = {}
+        self._emb_lock = threading.Lock()
         self._migrate()
 
     # ---- plumbing ----
@@ -138,7 +158,7 @@ class Repo:
             has_users = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is not None
             legacy = has_users and ver < 2  # v1 (single-user) needs the full upgrade; v2 only gains a table
             if has_users:
-                self._backup("pre-multiuser" if legacy else "pre-v3")
+                self._backup("pre-multiuser" if legacy else f"pre-v{ver + 1}")
             c.execute("PRAGMA foreign_keys=OFF")  # table rebuilds; must be set outside a transaction
             try:
                 c.execute("BEGIN IMMEDIATE")
@@ -290,7 +310,12 @@ class Repo:
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
             self.x("DELETE FROM users WHERE id=?", uid)
+        self._emb_drop(uid)
         return files
+
+    def purge_expired_auth(self) -> int:
+        now = now_iso()
+        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now)
 
     def create_session(self, token_hash, uid, expires_at):
         self.x("INSERT INTO sessions VALUES(?,?,?)", token_hash, uid, expires_at)
@@ -314,7 +339,10 @@ class Repo:
     def api_token_by_hash(self, token_hash):
         r = self.q1("SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL", token_hash)
         if r:
-            self.x("UPDATE api_tokens SET last_used_at=? WHERE id=?", now_iso(), r["id"])
+            now = now_iso()
+            # throttle: last_used_at is only a display hint, don't turn every read into a write
+            if not r["last_used_at"] or r["last_used_at"] < (datetime.fromisoformat(now) - timedelta(seconds=60)).isoformat(timespec="seconds"):
+                self.x("UPDATE api_tokens SET last_used_at=? WHERE id=?", now, r["id"])
         return r
 
     def list_api_tokens(self, uid):
@@ -443,6 +471,10 @@ class Repo:
         return self._tag(uid, self._tag_id(uid, n, color))
 
     def update_tag(self, uid, tid, name=None, color=None):
+        with self.tx():
+            return self._update_tag(uid, tid, name, color)
+
+    def _update_tag(self, uid, tid, name, color):
         t = self._tag(uid, tid)
         if not t:
             return None
@@ -458,6 +490,10 @@ class Repo:
         return self._tag(uid, tid)
 
     def delete_tag(self, uid, tid) -> bool:
+        with self.tx():
+            return self._delete_tag(uid, tid)
+
+    def _delete_tag(self, uid, tid) -> bool:
         ids = [r["item_id"] for r in self.q("SELECT item_id FROM item_tags WHERE tag_id=? AND tag_id IN "
                                             "(SELECT id FROM tags WHERE user_id=?)", tid, uid)]
         ok = self.n("DELETE FROM tags WHERE id=? AND user_id=?", tid, uid) > 0
@@ -510,7 +546,7 @@ class Repo:
         return self.q1("SELECT a.*, i.deleted_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.user_id=?", asset_id, uid)
 
     def get_item(self, uid, iid, full=True):
-        r = self.q1("SELECT * FROM items WHERE id=? AND user_id=?", iid, uid)
+        r = self.q1(f"SELECT {_FULL} FROM items i WHERE i.id=? AND i.user_id=?", iid, uid)
         return self._hydrate([r], full)[0] if r else None
 
     def _hydrate(self, rows, full=True):
@@ -576,13 +612,14 @@ class Repo:
     def list_items(self, uid, f: dict, limit=50, offset=0):
         w, p = self._filter(uid, f)
         order = "i.deleted_at DESC" if f.get("trash") else "i.pinned DESC, i.created_at DESC, i.id DESC"
-        rows = self.q(f"SELECT i.* FROM items i WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?", *p, limit, offset)
+        rows = self.q(f"SELECT {_LIST} FROM items i WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?", *p, limit, offset)
         return self._hydrate(rows, full=False)
 
     def items_by_ids(self, uid, ids, full=False):
         if not ids:
             return []
-        rows = self.q(f"SELECT * FROM items WHERE user_id=? AND id IN ({','.join('?' * len(ids))})", uid, *ids)
+        cols = _FULL if full else _LIST
+        rows = self.q(f"SELECT {cols} FROM items i WHERE i.user_id=? AND i.id IN ({','.join('?' * len(ids))})", uid, *ids)
         by = {r["id"]: r for r in self._hydrate(rows, full)}
         return [by[i] for i in ids if i in by]
 
@@ -595,14 +632,42 @@ class Repo:
             return []
         return [r["id"] for r in rows]
 
-    def embedding_rows(self, uid, f: dict):
+    def _emb_drop(self, uid):
+        with self._emb_lock:
+            self._emb_cache.pop(uid, None)
+
+    def _emb_all(self, uid):
+        """(ids, matrix) of every embedded item of the user, cached until an embedding changes."""
+        with self._emb_lock:
+            hit = self._emb_cache.get(uid)
+        if hit:
+            return hit
+        with self.lock:  # writers also take this lock, so a stale matrix can't be stored after an invalidation
+            rows = self.q("SELECT id, embedding FROM items WHERE user_id=? AND embedding IS NOT NULL ORDER BY id", uid)
+            ids = [r["id"] for r in rows]
+            mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 0), np.float32)
+            with self._emb_lock:
+                self._emb_cache[uid] = (ids, mat)
+        return ids, mat
+
+    def embedding_matrix(self, uid, f: dict):
+        """(ids, matrix) restricted to items matching filter `f`; embeddings come from the cache, ids from SQLite."""
         w, p = self._filter(uid, f)
-        rows = self.q(f"SELECT i.id, i.embedding FROM items i WHERE i.embedding IS NOT NULL AND {w}", *p)
-        return [(r["id"], np.frombuffer(r["embedding"], dtype=np.float32)) for r in rows]
+        ok = {r["id"] for r in self.q(f"SELECT i.id FROM items i WHERE i.embedding IS NOT NULL AND {w}", *p)}
+        ids, mat = self._emb_all(uid)
+        keep = [k for k, i in enumerate(ids) if i in ok]
+        return [ids[k] for k in keep], mat[keep]
+
+    def embedding_rows(self, uid, f: dict):
+        ids, mat = self.embedding_matrix(uid, f)
+        return list(zip(ids, mat))
 
     # The next three take a bare item id: worker/internal use after the caller has established ownership.
     def set_embedding(self, iid, vec):
         self.x("UPDATE items SET embedding=? WHERE id=?", np.asarray(vec, dtype=np.float32).tobytes(), iid)
+        r = self.q1("SELECT user_id FROM items WHERE id=?", iid)
+        if r:
+            self._emb_drop(r["user_id"])
 
     def embed_text(self, iid) -> str:
         r = self.q1("SELECT title, body, content, user_id FROM items WHERE id=?", iid)
@@ -638,6 +703,7 @@ class Repo:
             with self.lock:
                 self.conn.execute("DELETE FROM items_fts WHERE rowid=?", (iid,))
                 self.conn.execute("DELETE FROM items WHERE id=? AND user_id=?", (iid, uid))
+        self._emb_drop(uid)
         return files
 
     def expired_trash(self) -> list[tuple[int, int]]:

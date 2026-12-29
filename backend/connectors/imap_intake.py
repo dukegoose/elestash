@@ -40,6 +40,8 @@ def clean_body(text: str) -> str:
 
 
 def sender_allowed(msg, allowlist: list[str]) -> bool:
+    if len(msg.get_all("From", [])) != 1:  # multiple From headers are a spoofing trick
+        return False
     addr = parseaddr(msg.get("From", ""))[1].lower()
     allowed = {a.strip().lower() for a in allowlist if a.strip()}
     if not addr or addr not in allowed:
@@ -48,17 +50,20 @@ def sender_allowed(msg, allowlist: list[str]) -> bool:
     return not re.search(r"\b(dkim|spf|dmarc)=fail\b", auth)
 
 
-def parse_email(raw: bytes, allowlist: list[str]) -> ParsedEmail | None:
+def parse_email(raw: bytes | email.message.Message, allowlist: list[str]) -> ParsedEmail | None:
     """Returns None if the sender is not on the allowlist."""
-    msg = email.message_from_bytes(raw, policy=policy.default)
+    msg = raw if isinstance(raw, email.message.Message) else email.message_from_bytes(raw, policy=policy.default)
     if not sender_allowed(msg, allowlist):
         return None
-    plain = msg.get_body(preferencelist=("plain",))
-    if plain:
-        body = plain.get_content()
-    else:
-        html = msg.get_body(preferencelist=("html",))
-        body = BeautifulSoup(html.get_content(), "lxml").get_text("\n") if html else ""
+    try:
+        plain = msg.get_body(preferencelist=("plain",))
+        if plain:
+            body = plain.get_content()
+        else:
+            html = msg.get_body(preferencelist=("html",))
+            body = BeautifulSoup(html.get_content(), "lxml").get_text("\n") if html else ""
+    except (LookupError, ValueError, UnicodeError):  # undecodable charset / bad transfer encoding
+        body = ""
     atts = []
     for part in msg.iter_attachments():
         data = part.get_payload(decode=True)
@@ -70,9 +75,10 @@ def parse_email(raw: bytes, allowlist: list[str]) -> ParsedEmail | None:
 def ingest(state, raw: bytes) -> list[int] | None:
     """Capture one email into the library of the user mapped to its sender (body item + one linked item per
     attachment). Returns item ids, or None if the sender is unmapped/disabled or fails the checks."""
-    sender = parseaddr(email.message_from_bytes(raw, policy=policy.default).get("From", ""))[1].lower()
+    msg = email.message_from_bytes(raw, policy=policy.default)
+    sender = parseaddr(msg.get("From", ""))[1].lower()
     owner = state.repo.mapped_user("email", sender) if sender else None
-    p = parse_email(raw, [sender]) if owner else None
+    p = parse_email(msg, [sender]) if owner else None
     if not p:
         return None
     uid = owner["id"]
@@ -92,15 +98,22 @@ def ingest(state, raw: bytes) -> list[int] | None:
 def poll_once(state) -> int:
     cfg = connector_config(state, "imap")
     n = 0
-    M = imaplib.IMAP4_SSL(cfg["host"], int(cfg["port"]))
+    M = imaplib.IMAP4_SSL(cfg["host"], int(cfg["port"]), timeout=30)
     try:
         M.login(cfg["username"], cfg["password"])
         M.select(cfg["folder"] or "INBOX")
         _, data = M.search(None, "UNSEEN")
         for num in data[0].split():
+            max_bytes = (state.settings.max_upload_mb + 10) * 1024 * 1024
+            _, meta = M.fetch(num, "(RFC822.SIZE)")
+            m = re.search(rb"RFC822\.SIZE (\d+)", b" ".join(x if isinstance(x, bytes) else x[0] for x in meta if x))
+            if m and int(m.group(1)) > max_bytes:
+                log.info("skipped oversized message")
+                M.store(num, "+FLAGS", "\\Seen")
+                continue
             _, parts = M.fetch(num, "(BODY.PEEK[])")
-            raw = parts[0][1]
-            if ingest(state, raw) is not None:
+            raw = parts[0][1] if parts and isinstance(parts[0], tuple) and len(parts[0]) > 1 else None
+            if raw and ingest(state, raw) is not None:
                 n += 1
             M.store(num, "+FLAGS", "\\Seen")  # disallowed senders are marked seen too, never captured
     finally:

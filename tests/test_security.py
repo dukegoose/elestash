@@ -129,6 +129,7 @@ def test_media_download_headers(client):
     r = client.get(it["assets"][0]["url"])
     assert r.status_code == 200 and r.content == b"hello"
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["content-security-policy"].startswith("sandbox; default-src 'none'")
     assert client.get("/api/v1/media/" + "0" * 32).status_code == 404
     assert client.get("/api/v1/media/..%2f..%2fetc%2fpasswd").status_code == 404
 
@@ -146,3 +147,55 @@ def test_db_path_legacy(tmp_path):
     assert Settings(data_dir=tmp_path).db_path.name == "capture.db"
     (tmp_path / "elestash.db").touch()
     assert Settings(data_dir=tmp_path).db_path.name == "elestash.db"
+
+
+# ---------- batch 1 hardening ----------
+def test_origin_ok_case_and_referer():
+    ok = security.origin_ok
+    assert ok("POST", {"origin": "http://Example.COM"}, "example.com")
+    assert not ok("POST", {"origin": "http://evil.com"}, "example.com")
+    assert not ok("POST", {"referer": "http://evil.com/x"}, "example.com")
+    assert ok("POST", {"referer": "http://EXAMPLE.com/x"}, "example.com")
+    assert not ok("POST", {"referer": "/relative"}, "example.com")
+    assert ok("POST", {}, "example.com")  # TestClient-style: no headers at all
+
+
+def test_rate_limiter_prunes_and_caps():
+    rl = security.RateLimiter(max_fails=2, window=300)
+    rl.max_keys = 3
+    for k in "abcd":
+        rl.fail(k)
+    assert len(rl._f) == 3 and "a" not in rl._f
+    rl.window = -1
+    assert not rl.blocked("b") and "b" not in rl._f
+
+
+def test_check_url_bad_port():
+    with pytest.raises(SSRFError):
+        security.check_url("http://example.com:99999/")
+    with pytest.raises(SSRFError):
+        security.check_url("http://example.com:abc/")
+
+
+def test_link_preview_og_image_validated(monkeypatch):
+    from backend import media
+    page = '<html><head><title>t</title><meta property="og:image" content="%s"></head><body>hi</body></html>'
+
+    def run(img, public=True):
+        resp = httpx.Response(200, headers={"content-type": "text/html"}, content=(page % img).encode(),
+                              request=httpx.Request("GET", "https://site.example/a/b"))
+        monkeypatch.setattr(security, "safe_fetch", lambda u: resp)
+        monkeypatch.setattr(security, "resolve_host", lambda h, p: ["93.184.216.34"] if public else ["10.0.0.5"])
+        return media.link_preview("https://site.example/a/b")["image"]
+
+    assert run("/pic.png") == "https://site.example/pic.png"
+    assert run("javascript:alert(1)") == ""
+    assert run("data:image/png;base64,AAAA") == ""
+    assert run("/pic.png", public=False) == ""
+
+
+def test_csp_and_permissions_policy_headers(client):
+    r = client.get("/health")
+    assert "script-src 'self'" in r.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert "camera=()" in r.headers["permissions-policy"] and "microphone=(self)" in r.headers["permissions-policy"]

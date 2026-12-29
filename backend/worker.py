@@ -22,7 +22,10 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
         if not embed_only:
             parts, meta = [], dict(item["meta"])
             for a in item["assets"]:
-                path = state.settings.upload_dir / repo.get_asset(uid, a["id"])["stored_name"]
+                asset_row = repo.get_asset(uid, a["id"])
+                if asset_row is None:  # deleted mid-processing
+                    continue
+                path = state.settings.upload_dir / asset_row["stored_name"]
                 ext = path.suffix.lstrip(".").lower()
                 try:
                     if ext == "pdf":
@@ -37,6 +40,8 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
                 _process_url(state, item, parts, meta, failures)
             repo.update_item(uid, iid, content="\n\n".join(p for p in parts if p), meta=meta)
             fresh = repo.get_item(uid, iid)
+            if not fresh:  # deleted mid-processing
+                return "error"
             if not fresh["title"] or fresh["title"] == fresh["url"]:
                 t = meta.get("title")
                 if t:
@@ -48,7 +53,10 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
             failures.append(f"embedding: {str(e)[:120]}")
         status = "partial" if failures else "ready"
         if failures:
-            meta = repo.get_item(uid, iid)["meta"]
+            cur = repo.get_item(uid, iid)
+            if not cur:
+                return "error"
+            meta = cur["meta"]
             meta["processing_errors"] = failures
             repo.update_item(uid, iid, meta=meta)
     except Exception:
@@ -82,28 +90,48 @@ def _process_url(state, item, parts, meta, failures):
             failures.append(f"preview: {str(e)[:120]}")
 
 
+def is_slow(repo: Repo, iid: int, embed_only: bool) -> bool:
+    """Audio/video transcription and video links go to the slow lane; everything else is fast."""
+    if embed_only:
+        return False
+    r = repo.q1("SELECT url FROM items WHERE id=?", iid)
+    if r and r["url"] and media.is_video_url(r["url"]):
+        return True
+    return repo.q1("SELECT 1 x FROM assets WHERE item_id=? AND kind IN ('voice','video')", iid) is not None
+
+
 class Worker:
     def __init__(self, state):
-        self.state, self.q, self.loop, self.task = state, None, None, None
+        self.state, self.loop, self.tasks = state, None, []
+        self.fast = self.slow = None
+        self.pending: set[tuple[int, bool]] = set()  # only touched on the event-loop thread
 
     async def start(self):
-        self.loop, self.q = asyncio.get_running_loop(), asyncio.Queue()
-        self.task = asyncio.create_task(self._run())
+        self.loop, self.fast, self.slow = asyncio.get_running_loop(), asyncio.Queue(), asyncio.Queue()
+        self.tasks = [asyncio.create_task(self._run(self.fast)), asyncio.create_task(self._run(self.slow))]
         for i in await asyncio.to_thread(self.state.repo.pending_item_ids):  # resume after restart
-            self.q.put_nowait((i, False))
+            await self._enqueue(i, False)
 
     async def stop(self):
-        if self.task:
-            self.task.cancel()
+        for t in self.tasks:
+            t.cancel()
+
+    async def _enqueue(self, iid: int, embed_only: bool):
+        if (iid, False) in self.pending or (iid, embed_only) in self.pending:
+            return  # a full pass (or the same job) is already queued
+        self.pending.add((iid, embed_only))
+        slow = await asyncio.to_thread(is_slow, self.state.repo, iid, embed_only)
+        (self.slow if slow else self.fast).put_nowait((iid, embed_only))
 
     def submit(self, iid: int, embed_only: bool = False):
         """Thread-safe; no-op before start() (startup re-queues pending items)."""
         if self.loop:
-            self.loop.call_soon_threadsafe(self.q.put_nowait, (iid, embed_only))
+            asyncio.run_coroutine_threadsafe(self._enqueue(iid, embed_only), self.loop)
 
-    async def _run(self):
+    async def _run(self, q):
         while True:
-            iid, embed_only = await self.q.get()
+            iid, embed_only = await q.get()
+            self.pending.discard((iid, embed_only))
             try:
                 await asyncio.to_thread(process_item, self.state, iid, embed_only)
             except Exception:
