@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -123,11 +123,34 @@ WHEN (SELECT user_id FROM items WHERE id=NEW.item_a) IS NOT (SELECT user_id FROM
 BEGIN SELECT RAISE(ABORT, 'cross-user item link'); END;
 """
 
+V7_COLS = {"items": {"position": "REAL", "color": "TEXT", "color_target": "TEXT"}}
+# Manual order: position overrides the chronological key, so items without one keep today's order.
+SORT_KEY = "COALESCE(i.position, -julianday(i.created_at))"
+SCHEMA_V7 = """
+CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
+  (COALESCE(position, -julianday(created_at))), id DESC);
+"""
+COLOR_NAMES = {"red": "#c0392b", "orange": "#d9730d", "yellow": "#c9a227", "green": "#2f8f5b", "teal": "#1f8a8a",
+               "blue": "#2f6fd0", "purple": "#7b4fc4", "pink": "#c8467f", "gray": "#6b7280", "grey": "#6b7280"}
+COLOR_TARGETS = ("card", "text", "border")
+_HEX = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
+
+
+def norm_color(v: str) -> str:
+    """Named or #rgb/#rrggbb colour -> canonical #rrggbb. Anything else is rejected (it ends up in a style attribute)."""
+    v = v.strip().lower()
+    if v in COLOR_NAMES:
+        return COLOR_NAMES[v]
+    if not _HEX.fullmatch(v):
+        raise ValueError("color must be a name (red, blue, ...) or a hex value like #2f6fd0")
+    return "#" + "".join(c * 2 for c in v[1:]) if len(v) == 4 else v
+
+
 TRASH_DAYS = 30
 _SEG = r"[A-Za-z][\w-]{0,39}"
 HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
 ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "done", "archived", "local_only",
-             "processing_status", "meta", "parent_id"}
+             "processing_status", "meta", "parent_id", "color", "color_target"}
 
 
 def now_iso() -> str:
@@ -155,7 +178,7 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
     return tags
 
 
-_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at"
+_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target"
 _FULL = "i." + _COLS.replace(", ", ", i.").replace("body,", "body, i.content,", 1)  # no embedding: _hydrate drops it
 _LIST = _FULL.replace("i.content", "substr(i.content, 1, 300) AS content")
 
@@ -202,6 +225,9 @@ class Repo:
                 for st in _stmts(SCHEMA_V5):
                     c.execute(st)
                 for st in _stmts(SCHEMA_V6):
+                    c.execute(st)
+                self._add_cols(V7_COLS)
+                for st in _stmts(SCHEMA_V7):
                     c.execute(st)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
@@ -606,6 +632,11 @@ class Repo:
         for k in ("pinned", "done", "archived", "local_only"):
             if k in fields:
                 fields[k] = int(bool(fields[k]))
+        if "color" in fields:  # empty/None clears both colour fields
+            fields["color"] = norm_color(fields["color"]) if fields["color"] else None
+            fields["color_target"] = (fields.get("color_target") or "card") if fields["color"] else None
+        if fields.get("color_target") not in (None, *COLOR_TARGETS):
+            raise ValueError("color_target must be card, text or border")
         cols = "".join(f"{k}=?, " for k in fields)
         if not self.n(f"UPDATE items SET {cols}updated_at=? WHERE id=? AND user_id=?", *fields.values(), now_iso(), iid, uid):
             return False
@@ -696,9 +727,28 @@ class Repo:
 
     def list_items(self, uid, f: dict, limit=50, offset=0):
         w, p = self._filter(uid, f)
-        order = "i.deleted_at DESC" if f.get("trash") else "i.pinned DESC, i.created_at DESC, i.id DESC"
+        order = "i.deleted_at DESC" if f.get("trash") else f"i.pinned DESC, {SORT_KEY}, i.id DESC"
         rows = self.q(f"SELECT {_LIST} FROM items i WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?", *p, limit, offset)
         return self._hydrate(rows, full=False)
+
+    def reorder(self, uid, ids: list[int]) -> bool:
+        """Permute the sort keys the given items already hold, so everything else keeps its place. False if any
+        id is not the caller's live item; ValueError if the ids mix pinned and unpinned."""
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate ids")
+        rows = self.q(f"SELECT i.id, i.pinned, {SORT_KEY} AS k FROM items i WHERE i.user_id=? AND i.deleted_at IS NULL "
+                      f"AND i.id IN ({','.join('?' * len(ids))})", uid, *ids)
+        if len(rows) != len(ids):
+            return False
+        if len({r["pinned"] for r in rows}) > 1:
+            raise ValueError("cannot reorder pinned and unpinned items together")
+        keys = sorted(r["k"] for r in rows)
+        for j in range(1, len(keys)):
+            keys[j] = max(keys[j], keys[j - 1] + 1e-6)
+        with self.tx():
+            for iid, k in zip(ids, keys):
+                self.x("UPDATE items SET position=? WHERE id=? AND user_id=?", k, iid, uid)
+        return True
 
     def items_by_ids(self, uid, ids, full=False):
         if not ids:

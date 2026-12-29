@@ -5,7 +5,7 @@ export type Check = { id: number; text: string; done: boolean; position: number 
 export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
   pinned: boolean; done: boolean; archived: boolean; local_only: boolean; processing_status: string;
-  meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null;
+  meta: Record<string, any>; created_at: string; updated_at: string; deleted_at: string | null; position: number | null; color: string | null; color_target: string | null;
   tags: Tag[]; assets: Asset[]; checklist: Check[]; pages: { id: number; name: string }[];
 };
 export type PageInfo = { id: number; name: string; color: string; count: number };
@@ -79,7 +79,7 @@ export const api = {
     get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit, offset }), signal).then((r) => r.items),
   item: (id: number) => get<Item>(`/api/v1/items/${id}`),
   capture: (fd: FormData) => req<Item>("POST", "/api/v1/capture", fd),
-  patch: (id: number, b: Partial<Pick<Item, "title" | "body" | "pinned" | "done" | "archived" | "local_only">> & { tags?: string[] }) =>
+  patch: (id: number, b: Partial<Pick<Item, "title" | "body" | "pinned" | "done" | "archived" | "local_only">> & { tags?: string[]; color?: string; color_target?: string }) =>
     req<Item>("PATCH", `/api/v1/items/${id}`, b),
   trash: (id: number) => req("DELETE", `/api/v1/items/${id}`),
   restore: (id: number) => req<Item>("POST", `/api/v1/items/${id}/restore`),
@@ -96,6 +96,7 @@ export const api = {
   pageItem: (pid: number, iid: number, on = true) => req(on ? "PUT" : "DELETE", `/api/v1/pages/${pid}/items/${iid}`),
   bulk: (ids: number[], action: "tag" | "archive" | "trash", tags: string[] = []) =>
     req<{ count: number; undo: UndoRec[] }>("POST", "/api/v1/items/bulk", { ids, action, tags }),
+  reorder: (ids: number[]) => req("POST", "/api/v1/items/reorder", { ids }),
   bulkUndo: (undo: UndoRec[]) => req("POST", "/api/v1/items/bulk/undo", { undo }),
   link: (ids: number[]) => req("POST", "/api/v1/items/link", { ids }),
   unlink: (a: number, b: number) => req("DELETE", `/api/v1/items/${a}/related/${b}`),

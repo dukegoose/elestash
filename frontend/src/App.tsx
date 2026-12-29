@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X } from "lucide-react";
 import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
+import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
 import { ItemCard } from "./Card";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
@@ -49,12 +50,14 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const [view, setView] = useState<View>("all"), [sel, setSel] = useState<string[]>([]), [match, setMatch] = useState<"any" | "all">("any"), [multi, setMulti] = useState(false), [showHidden, setShowHidden] = useState(false), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
   const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
   const [density, setDensityL] = useLocal("density", "normal");
+  const [layout, setLayout] = useLocal<Layout>("view", "list"); // localStorage: remembered per device, not synced
   const [items, setItems] = useState<Item[]>([]), [tags, setTags] = useState<TagInfo[]>([]), [loading, setLoading] = useState(true), [more, setMore] = useState(false);
   const ctl = useRef<AbortController | null>(null), count = useRef(0);
   count.current = items.length;
   const [open, setOpen] = useState<number | null>(null), [sheet, setSheet] = useState(false), [dragging, setDragging] = useState(false);
   const [pages, setPages] = useState<PageInfo[]>([]), [page, setPage] = useState<number | null>(null), [dropOn, setDropOn] = useState<number | null>(null), [selecting, setSelecting] = useState(false), [picked, setPicked] = useState<number[]>([]);
   const [remCount, setRemCount] = useState(0), [editTags, setEditTags] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
 
   const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
@@ -147,6 +150,26 @@ function Shell({ onLogout }: { onLogout: () => void }) {
     if (id) api.pageItem(pid, id).then(() => { toast({ msg: "Added to page" }); loadTags(); load(); }).catch((x) => toast({ msg: errMsg(x) }));
   };
   const newPage = () => { const n = prompt("Page name"); if (n?.trim()) api.createPage(n.trim()).then(loadTags).catch((x) => toast({ msg: errMsg(x) })); };
+  const pull = usePullRefresh(mainRef, () => { load(); toast({ msg: "Refreshed" }); });
+  const canOrder = sort === "new" && !dq && view !== "trash" && !selecting && (layout === "list" || layout === "flex");
+  // Move `id` to where `targetId` is, inside its pinned/unpinned group. Only the range in between is re-keyed.
+  const reorder = (id: number, targetId: number) => {
+    const it = items.find((x) => x.id === id), grp = items.filter((x) => x.pinned === it?.pinned);
+    const a = grp.findIndex((x) => x.id === id), b = grp.findIndex((x) => x.id === targetId);
+    if (!it || a < 0 || b < 0 || a === b) return;
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    if (hi - lo + 1 > 200) { toast({ msg: "Too far to move at once; use a smaller step." }); return; }
+    const range = grp.slice(lo, hi + 1);
+    range.splice(a - lo, 1); range.splice(b - lo, 0, it);
+    const ng = [...grp.slice(0, lo), ...range, ...grp.slice(hi + 1)], other = items.filter((x) => x.pinned !== it.pinned);
+    setItems(it.pinned ? [...ng, ...other] : [...other, ...ng]);
+    api.reorder(range.map((x) => x.id)).catch((e) => { toast({ msg: errMsg(e) }); load(); });
+  };
+  const step = (it: Item, dir: -1 | 1) => { const g = items.filter((x) => x.pinned === it.pinned), n = g[g.findIndex((x) => x.id === it.id) + dir]; if (n) reorder(it.id, n.id); };
+  const boardMove = (it: Item, from: string, to: string) => {
+    const body = sel.length ? { tags: [...it.tags.filter((t) => !t.auto && t.name !== from).map((t) => t.name), to] } : { done: to === "Done" };
+    api.patch(it.id, body).then(upd).catch((e) => toast({ msg: errMsg(e) }));
+  };
   const upd = (it: Item) => setItems((p) => p.map((x) => (x.id === it.id ? it : x)));
   const gone = (id: number) => { setItems((p) => p.filter((x) => x.id !== id)); loadTags(); };
   const captured = () => { setSheet(false); if (view !== "all" && isFeed) go("all"); else load(); };
@@ -238,6 +261,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                 <Select label="Source" value={source} set={setSource} opts={SOURCES} />
                 <DateRange start={start} end={end} setStart={setStart} setEnd={setEnd} bad={badRange} />
                 <span className="ml-auto flex shrink-0 gap-2">
+                  <LayoutSwitch value={layout} onChange={setLayout} />
                   <button className="btn !min-h-8" aria-pressed={selecting} onClick={() => (selecting ? exitSelect() : setSelecting(true))}><CheckSquare size={14} />Select</button>
                   <button className="btn !min-h-8" onClick={() => setSort(sort === "new" ? "old" : "new")} aria-label="Toggle sort order">{sort === "new" ? "Newest" : "Oldest"}</button>
                   <button className="btn !min-h-8" onClick={() => setDensity(density === "compact" ? "normal" : "compact")} aria-label="Toggle card density">{density === "compact" ? "Compact" : "Normal"}</button>
@@ -248,8 +272,9 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           )}
         </header>
 
-        <main className="flex-1 overflow-y-auto" id="main">
-          <div className="mx-auto max-w-3xl space-y-3 px-3 pb-32 pt-4 lg:px-6 lg:pb-12">
+        <main ref={mainRef} className="flex-1 overflow-y-auto" id="main">
+          {pull > 0 && <div className="text-center text-xs text-mute" style={{ height: pull }} aria-hidden>{pull >= 45 ? "Release to refresh" : "Pull to refresh"}</div>}
+          <div className={`mx-auto ${isFeed && layout !== "list" ? "max-w-6xl" : "max-w-3xl"} space-y-3 px-3 pb-32 pt-4 lg:px-6 lg:pb-12`}>
             {isFeed && desktop && <Composer ref={composer} onCaptured={captured} />}
             {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
             {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
@@ -269,11 +294,18 @@ function Shell({ onLogout }: { onLogout: () => void }) {
                     <button className="min-h-8 text-accent" onClick={() => setSel([])}>Clear</button>
                   </p>
                 )}
-                {shown.map((it) => (
-                  <ItemCard key={it.id} item={it} q={dq} compact={density === "compact"} selecting={selecting} selected={picked.includes(it.id)}
-                    onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
-                    hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
-                ))}
+                {(() => {
+                  const card = (it: Item, ordered = false) => (
+                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} selecting={selecting} selected={picked.includes(it.id)}
+                      onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
+                      onMove={ordered && canOrder ? (d) => step(it, d) : undefined} onDropItem={ordered && canOrder ? (d) => reorder(d, it.id) : undefined}
+                      hiddenTags={hiddenSet} onGone={() => gone(it.id)} onTag={(n) => { setView("all"); pick(n); }} />
+                  );
+                  if (layout === "board") return <BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} />;
+                  if (layout === "calendar") return <CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} />;
+                  if (layout === "flex") return <FlexView items={shown} render={(it) => card(it, true)} />;
+                  return shown.map((it) => card(it, true));
+                })()}
                 {!loading && !items.length && (
                   <div className="py-16 text-center text-mute">
                     <FileSearch className="mx-auto mb-2" />{dq ? "Nothing matches that search." : view === "all" && !sel.length ? "Your library is empty. Stash something above." : "Nothing here."}

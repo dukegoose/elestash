@@ -6,7 +6,7 @@ import logging
 import httpx
 
 from .. import security
-from ..service import capture_item, connector_config, try_pair
+from ..service import capture_item, connector_config, try_color, try_pair
 from .base import BaseChatConnector
 
 log = logging.getLogger("elestash.telegram")
@@ -80,6 +80,8 @@ class TelegramConnector(BaseChatConnector):
             reply = "Elestash is on. " + HELP
         elif owner["paused"]:
             reply = "Paused. Send /start to resume."
+        elif not (msg.get("photo") or any(msg.get(f) for f in MEDIA_FIELDS)) and (reply := try_color(self.state, owner["id"], text)) is not None:
+            pass
         else:
             files = []
             try:

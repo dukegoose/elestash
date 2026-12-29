@@ -8,7 +8,7 @@ from typing import Any, BinaryIO
 
 from . import security
 from .config import Settings
-from .db import Repo, auto_tags_for, extract_hashtags
+from .db import Repo, auto_tags_for, extract_hashtags, norm_color
 from .media import Transcriber
 from .search import Embedder
 
@@ -217,3 +217,36 @@ def try_pair(state: AppState, kind: str, external_id: str, text: str) -> str | N
     state.pair_sender.fail(key)
     state.pair_global.fail("all")
     return "That code is invalid or has expired. Generate a new one in Elestash Settings."
+
+
+# ---------- chat colour command (#29) ----------
+COLOR_CMD_RE = re.compile(r"^/?colou?r\s+(?:#?(\d+|last)\s+)?(\S+)(?:\s+(card|text|border))?\s*$", re.I)
+
+
+def try_color(state: AppState, uid: int, text: str) -> str | None:
+    """`color [id|last] <name|#hex> [card|text|border]` or `color [id|last] clear`. None means: not a colour command."""
+    m = COLOR_CMD_RE.match((text or "").strip())
+    if not m:
+        return None
+    ref, val, target = m[1], m[2], (m[3] or "card").lower()
+    clear = val.lower() in ("clear", "none", "default", "reset")
+    if not clear:
+        try:
+            norm_color(val)
+        except ValueError:
+            return None  # "color theory" is a note, not a command: never swallow content
+    if ref in (None, "last"):
+        row = state.repo.q1("SELECT id FROM items WHERE user_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", uid)
+        iid = row["id"] if row else None
+    else:
+        iid = int(ref)
+    if iid is None or not state.repo.owns(uid, iid):
+        return "I couldn't find that item."
+    try:
+        if clear:
+            state.repo.update_item(uid, iid, color="")
+            return f"Color cleared (#{iid})"
+        state.repo.update_item(uid, iid, color=val, color_target=target)
+    except ValueError as e:
+        return str(e)
+    return f"Colored #{iid} ({target}) ✓"

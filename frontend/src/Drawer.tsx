@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Download, Link2, Lock, LockOpen, X } from "lucide-react";
 import { api, type Item, type PageInfo, type Reminder } from "./api";
 import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
+import { ColorPicker } from "./Layouts";
 import { ReminderButton, useToast } from "./ui";
 import { errMsg, exact, when } from "./util";
 
@@ -116,6 +117,10 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                   ))}
                   <input className="input" type="search" placeholder="Search to link an item" aria-label="Search items to link" value={lq} onChange={(e) => setLq(e.target.value)} />
                   {hits.map((h) => <button key={h.id} className="block min-h-9 w-full truncate rounded-lg px-2 text-left hover:bg-sunk" onClick={() => guard(api.link([id, h.id]), () => { setLq(""); loadRel(); })}>+ {label(h)}</button>)}
+                </section>
+                <section aria-label="Color" className="card space-y-2 p-4">
+                  <h3 className="text-sm font-semibold text-mute">Color</h3>
+                  <ColorPicker item={item} onSet={(c, t) => run(api.patch(item.id, { color: c, color_target: t }))} />
                 </section>
                 <div className="card divide-y divide-line">
                   <Row label="Local only" hint="Never sent to the AI provider">

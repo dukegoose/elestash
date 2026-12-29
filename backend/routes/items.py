@@ -181,6 +181,21 @@ class LinkIn(BaseModel):
     ids: list[int] = Field(min_length=2, max_length=50)
 
 
+class ReorderIn(BaseModel):
+    ids: list[int] = Field(min_length=2, max_length=200)
+
+
+@router.post("/items/reorder")
+def reorder_items(body: ReorderIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
+    try:
+        ok = state.repo.reorder(p.user_id, body.ids)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not ok:
+        raise HTTPException(404, "item not found")
+    return {"ok": True}
+
+
 @router.post("/items/link")
 def link_items(body: LinkIn, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     if not state.repo.link_items(p.user_id, body.ids):
@@ -269,6 +284,8 @@ class ItemPatch(BaseModel):
     archived: bool | None = None
     local_only: bool | None = None
     tags: list[str] | None = None
+    color: str | None = Field(None, max_length=20)  # "" or null clears
+    color_target: str | None = Field(None, pattern="^(card|text|border)$")
 
 
 @router.patch("/items/{iid}")
@@ -278,9 +295,14 @@ def patch_item(iid: int, body: ItemPatch, sync: bool = False, p: Principal = Dep
     fields = body.model_dump(exclude_unset=True, exclude={"tags"})
     if "body" in fields and it["kind"] == "checklist":
         raise HTTPException(422, "edit checklist rows via /checklist, or convert to a note first")
-    if any(v is None for v in fields.values()):
+    if any(v is None for k, v in fields.items() if k != "color"):
         raise HTTPException(422, "null not allowed")
-    state.repo.update_item(p.user_id, iid, **fields)
+    if "color" in fields and fields["color"] is None:
+        fields["color"] = ""
+    try:
+        state.repo.update_item(p.user_id, iid, **fields)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     if body.tags is not None or "body" in fields or "title" in fields:
         text = f"{fields.get('title', it['title'])} {fields.get('body', it['body'])}"
         manual = (body.tags if body.tags is not None else state.repo.manual_tags(p.user_id, iid))

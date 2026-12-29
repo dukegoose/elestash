@@ -136,7 +136,7 @@ def test_v5_upgrade(tmp_path):
     r.close()
     r = Repo(p)
     assert r.get_item(uid, iid)["title"] == "keep"
-    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 7
     assert list(tmp_path.glob("v5.db.pre-v6-*.bak"))
     assert r.list_pages(uid) == []
     r.close()

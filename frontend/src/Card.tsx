@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Archive, ArchiveRestore, Check, ChevronDown, FileText, Lock, Pin, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Lock, Pin, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { api, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
+import { colorStyle } from "./Layouts";
 import { ago, bytes, errMsg, exact, host } from "./util";
 
 export const tagStyle = (c: string) => ({ background: c + "26", color: c });
@@ -129,8 +130,8 @@ export function matchType(it: Item, q: string) {
   return t.every((w) => hay.includes(w)) ? "Exact" : "Semantic";
 }
 
-export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hiddenTags, selecting, selected }: {
-  hiddenTags?: Set<string>; selecting?: boolean; selected?: boolean;
+export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hiddenTags, selecting, selected, onMove, onDropItem }: {
+  onMove?: (dir: -1 | 1) => void; onDropItem?: (draggedId: number) => void; hiddenTags?: Set<string>; selecting?: boolean; selected?: boolean;
   item: Item; q: string; compact: boolean; onTag: (n: string) => void; onOpen: () => void; onChange: (i: Item) => void; onGone: () => void;
 }) {
   const toast = useToast();
@@ -152,11 +153,14 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
 
   return (
     <article draggable={!selecting && !trashed} onDragStart={(e) => { e.dataTransfer.setData("application/x-elestash-item", String(item.id)); e.dataTransfer.effectAllowed = "copyMove"; }}
+      onDragOver={onDropItem ? (e) => { if (e.dataTransfer.types.includes("application/x-elestash-item")) e.preventDefault(); } : undefined}
+      onDrop={onDropItem ? (e) => { const d = +e.dataTransfer.getData("application/x-elestash-item"); if (d && d !== item.id) { e.preventDefault(); onDropItem(d); } } : undefined}
+      style={colorStyle(item)}
       className={`card cursor-pointer ${selected ? "ring-2 ring-[var(--accent)]" : ""} ${compact ? "px-3 py-2" : "p-4"} ${item.pinned ? "ring-1 ring-[var(--accent)]/30" : ""}`} onClick={onOpen} tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen()}>
-      <div className="flex items-start gap-2">
+      <div className="flex flex-wrap items-start gap-x-2 lg:flex-nowrap">
         {selecting && <input type="checkbox" className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]" checked={!!selected} readOnly aria-label={`Select ${item.title || "item"}`} />}
-        <div className="min-w-0 flex-1">
+        <div className={`min-w-0 flex-1 ${selecting ? "" : "basis-full lg:basis-0"}`}>
           {item.title && <h3 className={`font-semibold ${compact ? "text-[15px]" : "text-[17px]"} ${item.done ? "line-through opacity-60" : ""}`}>{item.title}</h3>}
           <div className="tnum mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-mute">
             <time title={exact(item.created_at)} dateTime={item.created_at}>{ago(item.created_at)}</time>
@@ -166,7 +170,7 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
             {mt && <span className="pill text-accent">{mt}</span>}
           </div>
         </div>
-        <div className="-mr-2 -mt-1 flex shrink-0">
+        <div className="-mr-2 flex shrink-0 justify-end max-lg:ml-auto lg:-mt-1">
           {selecting ? null : trashed ? (
             <>
               <A label="Restore" onClick={() => run(api.restore(item.id), () => onGone())}><RotateCcw size={17} /></A>
@@ -174,6 +178,8 @@ export function ItemCard({ item, q, compact, onOpen, onChange, onGone, onTag, hi
             </>
           ) : (
             <>
+              {onMove && <A label="Move up" onClick={() => onMove(-1)}><ArrowUp size={17} /></A>}
+              {onMove && <A label="Move down" onClick={() => onMove(1)}><ArrowDown size={17} /></A>}
               <A label={item.pinned ? "Unpin" : "Pin"} on={item.pinned} onClick={() => patch({ pinned: !item.pinned })}><Pin size={17} /></A>
               <A label={item.done ? "Mark not done" : "Mark done"} on={item.done} onClick={() => patch({ done: !item.done })}><Check size={17} /></A>
               <A label={item.archived ? "Unarchive" : "Archive"} onClick={() => run(api.patch(item.id, { archived: !item.archived }), () => onGone())}>

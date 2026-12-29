@@ -12,7 +12,7 @@ import httpx
 from websockets.asyncio.client import connect
 
 from .. import security
-from ..service import capture_item, connector_config, try_pair
+from ..service import capture_item, connector_config, try_color, try_pair
 from .base import BaseChatConnector
 
 log = logging.getLogger("elestash.slack")
@@ -122,6 +122,8 @@ class SlackConnector(BaseChatConnector):
         owner = self.state.repo.mapped_user("slack", ext)
         if not owner:  # unlinked: only a valid-looking pairing code gets any reaction
             reply = try_pair(self.state, "slack", ext, text)
+        elif not ev.get("files") and (reply := try_color(self.state, owner["id"], text)) is not None:
+            pass
         else:
             reply = await self._capture(owner, text, ev.get("files") or [])
             if reply.startswith("Saved") and not connector_config(self.state, "slack")["confirm"]:
