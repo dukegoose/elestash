@@ -191,9 +191,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const title = page !== null ? pages.find((g) => g.id === page)?.name ?? "Page" : sel.length ? sel.map((x) => `#${x}`).join(match === "all" ? " + " : " or ") : NAV.find((n) => n[0] === view)?.[1] ?? { ask: "Ask Your Library", settings: "Settings", help: "Help" }[view as "ask"];
   const dateHint = DATE_HINT.exec(q)?.[0];
 
+  const isHome = view === "all" && !sel.length && page === null;
+  const navOn = (v: View) => v === "all" ? isHome : view === v && !sel.length;
+  const navGo = (v: View) => v === "all" ? home() : go(v);
   const navBtn = (v: View, label: string, Icon: typeof Inbox) => (
-    <button key={v} aria-current={view === v && !sel.length} onClick={() => go(v)}
-      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${view === v && !sel.length ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
+    <button key={v} aria-current={navOn(v)} onClick={() => navGo(v)}
+      className={`flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-[15px] ${navOn(v) ? "bg-accent/10 font-medium text-accent" : "hover:bg-sunk"}`}>
       <Icon size={18} />{label}{v === "reminders" && remCount > 0 && <span className="tnum ml-auto rounded-full bg-accent px-2 text-xs text-on-accent">{remCount}</span>}
     </button>
   );
@@ -266,7 +269,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <div className="hide-scroll flex items-center gap-2 overflow-x-auto text-sm">
                 {!desktop && (
                   <>
-                    {NAV.map(([v, l]) => <Chip key={v} on={view === v && !sel.length} onClick={() => go(v)}>{l}</Chip>)}
+                    {NAV.map(([v, l]) => <Chip key={v} on={navOn(v)} onClick={() => navGo(v)}>{l}</Chip>)}
                     {barTags.map((t) => <Chip key={t.id} on={sel.includes(t.name)} dim={!!t.hidden} onClick={() => { setView("all"); pick(t.name, multi); }}>#{t.name}</Chip>)}
                     {pages.map((g) => <Chip key={`p${g.id}`} on={page === g.id} onClick={() => { setView("all"); setSel([]); setPage(g.id); }}>{g.name}</Chip>)}
                     <Chip on={multi} onClick={() => setMulti(!multi)}>Select several</Chip>

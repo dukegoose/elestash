@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### All Items menu
+- The "All Items" entry above Pinned (sidebar and mobile menu) now returns to the main view like the logo, clearing search and filters and closing any open item. It is no longer highlighted while viewing a page.
+
 ## 0.3.1 - 2026-12-29
 
 ### Logo returns to the main view
