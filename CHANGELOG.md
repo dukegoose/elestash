@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.3.0` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.3.1` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.3.1 - 2026-12-29
 
 ### Logo returns to the main view
 - Clicking the Elestash logo (desktop sidebar, or the mark at top left on mobile) goes back to the main items view from Settings or anywhere else. It also closes any open item and clears search and filters.
@@ -19,7 +21,7 @@ All notable changes to Elestash are listed here, newest first. The project versi
 - Settings → Browser extension has **Download extension** and **Install steps** links above the pairing code controls.
 
 ### Version in the sidebar
-- The desktop sidebar shows the app version (for example `v0.3.0`) next to the logo.
+- The desktop sidebar shows the app version (for example `v0.3.1`) next to the logo.
 
 ### Restyled cards with a quiet footer
 - Note cards and the note drawer no longer show titles. Other item types show a title only when it adds information, such as a link preview title or an email subject.
@@ -29,6 +31,10 @@ All notable changes to Elestash are listed here, newest first. The project versi
 - Compact and Board cards show a content preview (text, checklist progress, thumbnail or link preview) instead of a title.
 - Fixed: Undo after moving an item to Trash now brings the card back right away.
 - Updated README screenshots.
+
+### Browser extension download and installation documentation
+- Documented downloading the browser extension from GitHub Releases and installing it manually.
+- Fixed a timing problem in the browser extension end-to-end test that waits for the options page.
 
 ## 0.3.0 - 2026-12-29
 
