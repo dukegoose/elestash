@@ -554,7 +554,7 @@ def test_migration_from_single_user_db(tmp_path):
     c = check_migrated(app, tmp_path)
     # tags are now per user
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 8
+    assert r.q1("PRAGMA user_version")["user_version"] == 9
     new, _ = add_user(c, app, "bob")
     assert new.post("/api/v1/tags", json={"name": "legacytag"}).status_code == 201
     assert new.get("/api/v1/items").json()["items"] == []
@@ -585,7 +585,7 @@ def test_migration_rolls_back_on_failure(tmp_path, monkeypatch):
     c.close()
     monkeypatch.undo()
     r = Repo(p)  # retry succeeds
-    assert r.q1("PRAGMA user_version")["user_version"] == 8 and r.get_user(1)["is_admin"] == 1
+    assert r.q1("PRAGMA user_version")["user_version"] == 9 and r.get_user(1)["is_admin"] == 1
 
 
 def test_migration_of_legacy_capture_db_filename(tmp_path):
@@ -604,7 +604,7 @@ def test_fresh_database_setup(tmp_path):
     app = create_app(cfg, embedder=FakeEmbedder(), transcriber=FakeTranscriber())
     assert bak_files(cfg.data_dir) == []  # nothing to back up
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 8 and r.user_count() == 0
+    assert r.q1("PRAGMA user_version")["user_version"] == 9 and r.user_count() == 0
     c = TestClient(app)
     assert c.get("/api/v1/auth/setup-status").json() == {"setup_required": True}
     assert c.post("/api/v1/auth/setup", json={"username": "first", "password": PW}).status_code == 201

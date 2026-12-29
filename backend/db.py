@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -130,6 +130,7 @@ SCHEMA_V7 = """
 CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
   (COALESCE(position, -julianday(created_at))), id DESC);
 """
+V9_COLS = {"reminders": {"recurrence": "TEXT", "channels": "TEXT"}}  # JSON rule / ordered channel list
 V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
            "tags": {"trigger_keywords": "TEXT"}}
 SCHEMA_V8 = """
@@ -258,6 +259,7 @@ class Repo:
                 self._add_cols(V8_COLS)
                 for st in _stmts(SCHEMA_V8):
                     c.execute(st)
+                self._add_cols(V9_COLS)
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("foreign key check failed after migration")
@@ -408,6 +410,7 @@ class Repo:
                                                       "WHERE i.user_id=?", uid)]
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
+            self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
             self.x("DELETE FROM users WHERE id=?", uid)
         self._emb_drop(uid)
         return files
@@ -1063,10 +1066,16 @@ class Repo:
         self.reindex(iid)
 
     # ---- reminders ----
-    def create_reminder(self, uid, title, due_at, item_id=None) -> int:
+    def create_reminder(self, uid, title, due_at, item_id=None, recurrence=None, channels=None) -> int:
         if item_id is not None and not self.owns(uid, item_id):
             raise ValueError("item not found")
-        return self.x("INSERT INTO reminders(user_id,item_id,title,due_at,created_at) VALUES(?,?,?,?,?)", uid, item_id, title, due_at, now_iso())
+        return self.x("INSERT INTO reminders(user_id,item_id,title,due_at,created_at,recurrence,channels) VALUES(?,?,?,?,?,?,?)",
+                      uid, item_id, title, due_at, now_iso(), recurrence, channels)
+
+    def claim_reminder(self, uid, rid, old_due, **fields) -> bool:
+        """Atomically take a due reminder (compare-and-set on due_at+status) so it is delivered at most once."""
+        return self.n(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=? AND user_id=? AND due_at=? AND status='pending'",
+                      *fields.values(), rid, uid, old_due) > 0
 
     def get_reminder(self, uid, rid):
         return self.q1("SELECT * FROM reminders WHERE id=? AND user_id=?", rid, uid)
@@ -1077,7 +1086,7 @@ class Repo:
         return self.q("SELECT * FROM reminders WHERE user_id=? AND status!='pending' ORDER BY due_at DESC", uid)
 
     def update_reminder(self, uid, rid, **fields) -> bool:
-        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at")}
+        fields = {k: v for k, v in fields.items() if k in ("title", "due_at", "status", "delivered_at", "recurrence", "channels")}
         if not fields:
             return self.get_reminder(uid, rid) is not None
         return self.n(f"UPDATE reminders SET {', '.join(k + '=?' for k in fields)} WHERE id=? AND user_id=?", *fields.values(), rid, uid) > 0

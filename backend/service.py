@@ -20,7 +20,7 @@ DASH_RE = re.compile(r"^\s*[-*]\s+(?:\[([ xX])\]\s*)?(.*\S)\s*$")
 SECRET_FIELDS = {"imap": {"password"}, "telegram": {"bot_token"}, "slack": {"bot_token", "app_token"}, "ai": {"api_key"}}
 CONNECTOR_DEFAULTS = {
     "imap": {"enabled": False, "host": "", "port": 993, "username": "", "password": "", "folder": "INBOX",
-             "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": ""},
+             "poll_seconds": 120, "smtp_host": "", "smtp_port": 587, "notify_to": "", "authserv_id": ""},
     "telegram": {"enabled": False, "bot_token": "", "confirm": True},
     "slack": {"enabled": False, "bot_token": "", "app_token": "", "confirm": True},
     "ai": {"enabled": False, "provider": "openai-compatible", "base_url": "", "api_key": "", "model": ""},
@@ -260,7 +260,7 @@ def try_color(state: AppState, uid: int, text: str) -> str | None:
 
 # ---------- suggestions (#21): local only (keywords + embeddings of your own items); never sent to any AI provider ----------
 def suggestions(state: AppState, uid: int, iid: int) -> dict | None:
-    from .reminders import parse_when
+    from .reminders import default_time, parse_when
     repo = state.repo
     it = repo.get_item(uid, iid)
     if not it:
@@ -292,7 +292,8 @@ def suggestions(state: AppState, uid: int, iid: int) -> dict | None:
     out_p = [p for n, p in pages.items() if n.lower() not in have_p and f"page:{n}" not in ignored]
     rem = None
     if "reminder" not in ignored and not repo.q1("SELECT 1 x FROM reminders WHERE item_id=? AND user_id=?", iid, uid):
-        when = parse_when(text.strip(), tz=state.repo.prefs(uid).get("timezone") or "UTC")
+        prefs = repo.prefs(uid)
+        when = parse_when(text.strip(), tz=prefs.get("timezone") or "UTC", default=default_time(prefs))
         if when:
             rem = {"due_at": when.isoformat(timespec="seconds"), "reason": "a date was mentioned"}
     return {"tags": out_t[:5], "pages": out_p[:3], "reminder": rem}

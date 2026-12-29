@@ -1,5 +1,6 @@
 """Plain-language reminder parsing + due-reminder delivery."""
 import asyncio
+import json
 import logging
 import re
 import smtplib
@@ -25,25 +26,46 @@ def _clock(text: str):
     return (h, mi) if h < 24 and mi < 60 else None
 
 
-def parse_when(text: str, now: datetime | None = None, tz: str = "UTC") -> datetime | None:
+def default_time(prefs: dict) -> tuple[int, int]:
+    try:
+        h, m = (int(x) for x in str(prefs.get("default_reminder_time") or "09:00").split(":"))
+        return (h, m) if 0 <= h < 24 and 0 <= m < 60 else (9, 0)
+    except ValueError:
+        return (9, 0)
+
+
+def parse_when(text: str, now: datetime | None = None, tz: str = "UTC", default=(9, 0)) -> datetime | None:
     """Parse presets and plain language; returns an aware UTC datetime, or None if not understood."""
+    return parse_when_ex(text, now, tz, default)[0]
+
+
+def parse_when_ex(text: str, now: datetime | None = None, tz: str = "UTC", default=(9, 0)) -> tuple[datetime | None, bool]:
+    """Like parse_when, plus whether the time of day came from `default` (the user gave only a day)."""
     try:
-        return _parse_when(text, now, tz)
+        return _parse_when(text, now, tz, default)
     except OverflowError:  # absurdly large relative interval
-        return None
+        return None, False
 
 
-def _parse_when(text: str, now: datetime | None, tz: str) -> datetime | None:
+def _zone(tz):
     try:
-        z = ZoneInfo(tz or "UTC")
+        return ZoneInfo(tz or "UTC")
     except (ZoneInfoNotFoundError, ValueError):
-        z = UTC
+        return UTC
+
+
+def _parse_when(text: str, now: datetime | None, tz: str, default=(9, 0)):
+    z = _zone(tz)
     now = (now or datetime.now(UTC)).astimezone(z)
     t = text.strip().lower()
     clock = _clock(t)
+    used_default = False
 
-    def at(d: datetime, default=(9, 0)):
-        h, m = clock or default
+    def at(d: datetime, named=None):
+        nonlocal used_default
+        if not clock and not named:
+            used_default = True
+        h, m = clock or named or default
         return d.replace(hour=h, minute=m, second=0, microsecond=0)
 
     day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -54,7 +76,7 @@ def _parse_when(text: str, now: datetime | None, tz: str) -> datetime | None:
             if len(iso.group(0)) == 10:
                 r = at(r)
         except ValueError:
-            return None
+            return None, False
     elif m := re.search(r"\bin\s+(?:an?|(\d+))\s*(minute|min|hour|hr|day|week)s?\b", t):
         r = now + timedelta(seconds=int(m.group(1) or 1) * UNITS[m.group(2)])
     elif "later today" in t:
@@ -63,7 +85,7 @@ def _parse_when(text: str, now: datetime | None, tz: str) -> datetime | None:
         r = at(day0, (20, 0))
     elif "tomorrow" in t:
         d = day0 + timedelta(days=1)
-        r = at(d, (8, 0) if "morning" in t else (18, 0) if "evening" in t else (9, 0))
+        r = at(d, (8, 0) if "morning" in t else (18, 0) if "evening" in t else None)
     elif "next week" in t:
         r = at(day0 + timedelta(days=7 - day0.weekday()))
     elif "weekend" in t:
@@ -75,45 +97,184 @@ def _parse_when(text: str, now: datetime | None, tz: str) -> datetime | None:
         r = at(day0)
         if r <= now and "today" not in t:
             r += timedelta(days=1)
-    return r.astimezone(UTC) if r else None
+    return (r.astimezone(UTC), used_default) if r else (None, False)
+
+
+# ---------- recurrence (#45): {freq: daily|weekdays|weekly|monthly, days: [0-6 Mon..Sun], day: 1-31} ----------
+ABBR = {d[:3]: i for i, d in enumerate(DAYS)}
+
+
+def parse_recurrence(text: str) -> dict | None:
+    t = text.lower()
+    if re.search(r"\b(every\s+weekday|weekdays)\b", t):
+        return {"freq": "weekdays"}
+    if re.search(r"\b(daily|every\s*day)\b", t):
+        return {"freq": "daily"}
+    if re.search(r"\b(monthly|every\s+month)\b", t):
+        m = re.search(r"\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b", t)
+        return {"freq": "monthly", "day": int(m.group(1))} if m and 1 <= int(m.group(1)) <= 31 else {"freq": "monthly"}
+    if m := re.search(r"\bevery\s+((?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[\s,&]*(?:and\s+)?)+)", t):
+        days = sorted({ABBR[w[:3]] for w in re.findall(r"(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*", m.group(1))})
+        return {"freq": "weekly", "days": days}
+    return None
+
+
+def valid_recurrence(r) -> dict | None:
+    """Whitelist a user-supplied rule; raises ValueError if malformed."""
+    if not isinstance(r, dict) or r.get("freq") not in ("daily", "weekdays", "weekly", "monthly"):
+        raise ValueError("recurrence.freq must be daily, weekdays, weekly or monthly")
+    out = {"freq": r["freq"]}
+    if r["freq"] == "weekly":
+        d = r.get("days")
+        if not isinstance(d, list) or not d or any(isinstance(x, bool) or not isinstance(x, int) or not 0 <= x <= 6 for x in d):
+            raise ValueError("weekly recurrence needs days: a list of 0 (Mon) to 6 (Sun)")
+        out["days"] = sorted(set(d))
+    if r["freq"] == "monthly" and r.get("day") is not None:
+        if isinstance(r["day"], bool) or not isinstance(r["day"], int) or not 1 <= r["day"] <= 31:
+            raise ValueError("monthly day must be 1-31")
+        out["day"] = r["day"]
+    return out
+
+
+def _matches(rule: dict, d) -> bool:
+    f = rule["freq"]
+    if f == "daily":
+        return True
+    if f == "weekdays":
+        return d.weekday() < 5
+    if f == "weekly":
+        return d.weekday() in rule["days"]
+    last = (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return d.day == min(rule.get("day", 1), last.day)  # monthly clamps to the month's last day
+
+
+def next_occurrence(rule: dict, due: datetime, tz: str, after: datetime, time: tuple[int, int] | None = None) -> datetime:
+    """First matching local date strictly after `after` (and after `due`), at the same local wall-clock time as `due`
+    (or `time`), so DST shifts never move the reminder. Missed occurrences are skipped, not replayed."""
+    z = _zone(tz)
+    base = max(due, after).astimezone(z)
+    h, m = time or (due.astimezone(z).hour, due.astimezone(z).minute)
+    rule = {**rule, "day": rule.get("day") or due.astimezone(z).day}
+    for i in range(0, 800):
+        cand = datetime.combine(base.date() + timedelta(days=i), datetime.min.time()).replace(hour=h, minute=m, tzinfo=z)
+        if _matches(rule, cand) and cand.astimezone(UTC) > max(due, after):
+            return cand.astimezone(UTC)
+    raise ValueError("no next occurrence")
 
 
 def to_iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def deliver_due(state, send_telegram=None) -> int:
-    """Mark due reminders 'fired' and push them via enabled channels. Each reminder goes only to its OWNER:
-    their mapped Telegram ids, and email only to an address that belongs to them (for the administrator the
-    configured notify address; for anyone else their mapped email address). Returns count fired."""
+CHANNELS = ("inapp", "telegram", "slack", "email", "push")
+
+
+def strict_sender_auth(msg, sender: str, authserv_id: str = "") -> bool:
+    """Positive proof that `sender` really sent this mail: the topmost Authentication-Results header (the receiving
+    server's; or the topmost one whose authserv-id equals the configured one) must show a pass aligned with the
+    sender's domain, and no failure. Missing, ambiguous or mismatched results are refused."""
+    heads = [" ".join(str(h).split()).lower() for h in msg.get_all("Authentication-Results", [])]
+    if authserv_id:
+        heads = [h for h in heads if h.split(";")[0].strip() == authserv_id.strip().lower()]
+    if not heads or "@" not in sender:
+        return False
+    head = heads[0]
+    dom = sender.rsplit("@", 1)[1].lower()
+
+    def aligned(d):
+        d = d.strip("<>;").lower()
+        return bool(d) and (d == dom or dom.endswith("." + d) or d.endswith("." + dom))
+    res = re.findall(r"\b(dkim|spf|dmarc)=(\w+)([^;]*)", head)
+    if any(v != "pass" for _, v, _ in res):
+        return False
+    for method, _, props in res:
+        key = {"dkim": r"header\.d=(\S+)", "spf": r"smtp\.mailfrom=(?:[^@\s]*@)?(\S+)", "dmarc": r"header\.from=(\S+)"}[method]
+        if (m := re.search(key, props)) and aligned(m.group(1)):
+            return True
+    return False
+
+
+def _send_channel(state, ch, r, text, send_telegram, send_slack, mail) -> bool:
+    maps = state.repo.mappings(r["user_id"])
+    slack_ids = [x["external_id"].upper() for x in state.repo.q(  # Slack ids are stored lower-cased; the API wants upper
+        "SELECT external_id FROM connector_maps WHERE user_id=? AND kind='slack' AND paused=0", r["user_id"])]
     from .service import connector_config
-    now = to_iso(datetime.now(UTC))
-    due = state.repo.due_reminders(now)  # disabled users' reminders stay pending
-    tg, mail = connector_config(state, "telegram"), connector_config(state, "imap")
-    for r in due:
-        text = f"⏰ Reminder: {r['title'] or 'Elestash item #' + str(r['item_id'])}"
-        owner = state.repo.get_user(r["user_id"])
-        maps = state.repo.mappings(r["user_id"])
-        if tg.get("enabled") and send_telegram:
+    try:
+        if ch == "telegram":
+            if not (connector_config(state, "telegram").get("enabled") and send_telegram and maps["telegram"]):
+                return False
+            ok = False
             for chat_id in maps["telegram"]:
                 try:
                     send_telegram(int(chat_id), text)
+                    ok = True
                 except Exception:
                     log.warning("telegram reminder delivery failed")
-        to = [mail.get("notify_to")] if owner["is_admin"] else maps["email"]
-        if mail.get("enabled") and mail.get("smtp_host") and any(to):
+            return ok
+        if ch == "slack":
+            if not (connector_config(state, "slack").get("enabled") and send_slack and slack_ids):
+                return False
+            ok = False
+            for cid in slack_ids:
+                try:
+                    send_slack(cid, text)
+                    ok = True
+                except Exception:
+                    log.warning("slack reminder delivery failed")
+            return ok
+        if ch == "email":
+            owner = state.repo.get_user(r["user_id"])
+            to = [t for t in ([mail.get("notify_to")] if owner["is_admin"] else maps["email"]) if t]
+            if not (mail.get("enabled") and mail.get("smtp_host") and to):
+                return False
+            msg = EmailMessage()
+            msg["Subject"], msg["From"], msg["To"] = text.replace("\r", " ").replace("\n", " "), mail.get("username", ""), ", ".join(to)
+            msg.set_content(text)
+            with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
+                s.starttls()
+                s.login(mail["username"], mail["password"])
+                s.send_message(msg)
+            return True
+    except Exception:
+        log.warning("%s reminder delivery failed", ch)
+    return False  # push has no sender yet (#46); "inapp" needs none
+
+
+def deliver_due(state, send_telegram=None, send_slack=None) -> int:
+    """Claim each due reminder atomically (so a tick can never deliver it twice), then deliver it to its OWNER only.
+    Channel order: the reminder's own list, else the owner's `delivery_channels` pref, else (users who never chose)
+    the original behaviour: Telegram and email together. With a chosen list the first channel that works wins; if
+    none does, the reminder still shows as fired in the app. Recurring reminders move to their next occurrence
+    in the owner's timezone and stay pending. Returns count fired."""
+    from .service import connector_config
+    now_dt = datetime.now(UTC)
+    now = to_iso(now_dt)
+    n = 0
+    mail = connector_config(state, "imap")
+    for r in state.repo.due_reminders(now):  # disabled users' reminders stay pending
+        prefs = state.repo.prefs(r["user_id"])
+        fields = {"delivered_at": now}
+        if r["recurrence"]:
             try:
-                msg = EmailMessage()
-                msg["Subject"], msg["From"], msg["To"] = text.replace("\r", " ").replace("\n", " "), mail.get("username", ""), ", ".join(t for t in to if t)
-                msg.set_content(text)
-                with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as s:
-                    s.starttls()
-                    s.login(mail["username"], mail["password"])
-                    s.send_message(msg)
-            except Exception:
-                log.warning("email reminder delivery failed")
-        state.repo.update_reminder(r["user_id"], r["id"], status="fired", delivered_at=now)
-    return len(due)
+                fields["due_at"] = to_iso(next_occurrence(json.loads(r["recurrence"]), datetime.fromisoformat(r["due_at"]),
+                                                          prefs.get("timezone") or "UTC", now_dt))
+            except (ValueError, KeyError):
+                fields["status"] = "fired"
+        else:
+            fields["status"] = "fired"
+        if not state.repo.claim_reminder(r["user_id"], r["id"], r["due_at"], **fields):
+            continue  # another tick got it
+        n += 1
+        text = f"⏰ Reminder: {r['title'] or 'Elestash item #' + str(r['item_id'])}"
+        chosen = json.loads(r["channels"]) if r["channels"] else prefs.get("delivery_channels")
+        if not chosen:  # legacy: unchanged for users who never picked channels
+            for ch in ("telegram", "email"):
+                _send_channel(state, ch, r, text, send_telegram, send_slack, mail)
+            continue
+        for ch in chosen:
+            if ch == "inapp" or _send_channel(state, ch, r, text, send_telegram, send_slack, mail):
+                break
+    return n
 
 
 async def scheduler_loop(state, interval=30):
@@ -123,7 +284,9 @@ async def scheduler_loop(state, interval=30):
             tg = state.connectors.get("telegram")
             send = (lambda uid, t: asyncio.run_coroutine_threadsafe(tg.send(uid, t), loop).result(20)) if tg else None
             loop = asyncio.get_running_loop()
-            await asyncio.to_thread(deliver_due, state, send)
+            sl = state.connectors.get("slack")
+            send_sl = (lambda cid, t: asyncio.run_coroutine_threadsafe(sl.send(cid, t), loop).result(20)) if sl else None
+            await asyncio.to_thread(deliver_due, state, send, send_sl)
             await asyncio.to_thread(state.purge_trash)
             await asyncio.to_thread(state.repo.purge_expired_auth)
         except Exception:

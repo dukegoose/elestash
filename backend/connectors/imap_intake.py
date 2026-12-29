@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 
 from .. import security
 from ..chatcmd import try_command
+from ..reminders import strict_sender_auth
 from ..service import capture_item, connector_config
 
 log = logging.getLogger("elestash.imap")
@@ -83,7 +84,9 @@ def ingest(state, raw: bytes) -> list[int] | None:
     if not p:
         return None
     uid = owner["id"]
-    if not p.attachments and try_command(state, uid, "email", p.body or p.title or ""):
+    # Reminder commands (and replies to a pending question) run only on positively authenticated mail.
+    strict = strict_sender_auth(msg, sender, connector_config(state, "imap").get("authserv_id", ""))
+    if not p.attachments and try_command(state, uid, "email", p.body or p.title or "", allow_reminders=strict):
         return []  # a command or follow-up, not something to stash
     main = capture_item(state, uid, text=p.body, title=p.title or "(no subject)", source="email", kind="note" if p.body else None) \
         if (p.body or p.title) else None

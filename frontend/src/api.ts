@@ -12,7 +12,7 @@ export type PageInfo = { id: number; name: string; color: string; count: number 
 export type UndoRec = { id: number; archived: boolean; deleted_at: string | null; added_tags: string[] };
 export type Suggestions = { tags: { name: string; reason: string }[]; pages: { id: number; name: string; reason: string }[]; reminder: { due_at: string; reason: string } | null };
 export type TagInfo = { id: number; name: string; color: string; count: number; parent_id: number | null; hidden: number; trigger_keywords: string[] };
-export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string };
+export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string; recurrence?: string | null; time_defaulted?: boolean };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
 export type Me = { id: number; username: string; is_admin: boolean; mappings: Mappings };
@@ -20,6 +20,7 @@ export type UserRow = { id: number; username: string; is_admin: boolean; disable
 export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
   theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean; chat_enabled: { telegram: boolean; slack: boolean };
+  default_reminder_time: string; delivery_channels: string[] | null;
   connectors?: { imap: Record<string, any>; telegram: Record<string, any>; slack: Record<string, any>; ai: Record<string, any> }; // administrator only
 };
 
@@ -110,12 +111,12 @@ export const api = {
   deleteTag: (id: number) => req("DELETE", `/api/v1/tags/${id}`),
 
   reminders: (when: "upcoming" | "past") => get<{ reminders: Reminder[] }>(`/api/v1/reminders?when=${when}`).then((r) => r.reminders),
-  createReminder: (b: { title?: string; due_at: string; item_id?: number }) => req<Reminder>("POST", "/api/v1/reminders", b),
+  createReminder: (b: { title?: string; due_at: string; item_id?: number; recurrence?: { freq: string; days?: number[] } }) => req<Reminder>("POST", "/api/v1/reminders", b),
   reminderAction: (id: number, a: "complete" | "dismiss") => req<Reminder>("POST", `/api/v1/reminders/${id}/${a}`),
   deleteReminder: (id: number) => req("DELETE", `/api/v1/reminders/${id}`),
 
   settings: () => get<Settings>("/api/v1/settings"),
-  putSettings: (b: { theme?: string; timezone?: string; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
+  putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
   putConnector: (name: string, b: Record<string, any>) => req<Record<string, any>>("PUT", `/api/v1/settings/connectors/${name}`, b),
   testAI: () => req<{ ok: boolean }>("POST", "/api/v1/settings/test-ai"),
   ask: (question: string) => req<{ answer: string; cited_item_ids: number[]; context_item_ids: number[] }>("POST", "/api/v1/ai/ask", { question }),

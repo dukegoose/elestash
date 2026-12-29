@@ -3,25 +3,25 @@ import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
 import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
-import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, when, wantsWeekday } from "./util";
+import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
 // ---------------- Reminders ----------------
 export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => void; onCount: (n: number) => void }) {
   const toast = useToast();
   const [up, setUp] = useState<Reminder[]>([]), [past, setPast] = useState<Reminder[]>([]);
-  const [title, setTitle] = useState(""), [pick, setPick] = useState(false);
+  const [title, setTitle] = useState(""), [pick, setPick] = useState(false), [rep, setRep] = useState("");
   const load = useCallback(() => {
     api.reminders("upcoming").then((r) => { setUp(r); onCount(r.length); }).catch((e) => toast({ msg: errMsg(e) }));
     api.reminders("past").then(setPast).catch(() => {});
   }, []);
   useEffect(load, [load]);
   const act = (p: Promise<unknown>) => p.then(load).catch((e) => toast({ msg: errMsg(e) }));
-  const create = (d: Date) => { setPick(false); if (!title.trim()) return toast({ msg: "Add a title first" }); act(api.createReminder({ title: title.trim(), due_at: d.toISOString() })).then(() => setTitle("")); };
+  const create = (d: Date) => { setPick(false); if (!title.trim()) return toast({ msg: "Add a title first" }); act(api.createReminder({ title: title.trim(), due_at: d.toISOString(), ...(rep && { recurrence: rep === "weekly" ? { freq: "weekly", days: [(d.getDay() + 6) % 7] } : { freq: rep } }) })).then(() => setTitle("")); };
   const list = (rs: Reminder[], isUp: boolean) => rs.map((r) => (
     <li key={r.id} className="flex min-h-14 items-center gap-3 px-4 py-2">
       <button className="min-w-0 flex-1 text-left" disabled={!r.item_id} onClick={() => r.item_id && onOpen(r.item_id)}>
         <div className="truncate text-[15px]">{r.title || "Reminder"}</div>
-        <div className="tnum text-xs text-mute">{when(r.due_at)}{!isUp && ` · ${r.status}`}</div>
+        <div className="tnum text-xs text-mute">{when(r.due_at)}{r.recurrence && ` · repeats ${(JSON.parse(r.recurrence).freq as string).replace("weekdays", "every weekday")}`}{!isUp && ` · ${r.status}`}</div>
       </button>
       {isUp && <>
         <button className="icon-btn !h-11 !w-11" aria-label="Complete" onClick={() => act(api.reminderAction(r.id, "complete"))}><Check size={18} /></button>
@@ -34,6 +34,9 @@ export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => voi
     <div className="space-y-6">
       <div className="card relative flex gap-2 p-3">
         <input className="input" placeholder="Remind me to…" aria-label="Reminder title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <select className="input !w-auto" aria-label="Repeat" value={rep} onChange={(e) => setRep(e.target.value)}>
+          <option value="">Once</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+        </select>
         <button className="btn btn-primary !min-h-11" onClick={() => setPick(!pick)}><Bell size={15} />When</button>
         {pick && <div className="absolute right-3 top-full"><ReminderPicker onPick={create} onClose={() => setPick(false)} /></div>}
       </div>
@@ -336,7 +339,8 @@ function AppearanceExtras() {
 export function SettingsView({ density, setDensity, onTour }: { density: string; setDensity: (d: string) => void; onTour: () => void }) {
   const toast = useToast();
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
-  useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
+  useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); setRt(s.default_reminder_time); setChans(s.delivery_channels); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
   const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
   const [testing, setTesting] = useState(false);
   const test = async () => {
@@ -351,7 +355,7 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         <AppearanceExtras />
         <Row label="Timezone">
           <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
-            onChange={(e) => { setTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
+            onChange={(e) => { setTz(e.target.value); setUserTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
             {[...new Set([tz, ...zones])].map((z) => <option key={z}>{z}</option>)}
           </select>
         </Row>
@@ -359,6 +363,24 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
           <div className="inline-flex rounded-lg bg-sunk p-0.5">
             {["normal", "compact"].map((d) => (
               <button key={d} aria-pressed={density === d} className={`min-h-8 rounded-md px-3 text-sm capitalize ${density === d ? "bg-card shadow-sm" : "text-mute"}`} onClick={() => setDensity(d)}>{d}</button>
+            ))}
+          </div>
+        </Row>
+      </Group>
+      <Group title="Reminders">
+        <Row label="Default time" hint="Used when you give only a day">
+          <input type="time" className={field} aria-label="Default reminder time" value={rt}
+            onChange={(e) => { setRt(e.target.value); if (e.target.value) api.putSettings({ default_reminder_time: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }} />
+        </Row>
+        <Row label="Delivery" hint="First that works is used; in-app is the last fallback">
+          <div className="flex flex-wrap justify-end gap-x-4 gap-y-1">
+            {[["telegram", "Telegram"], ["slack", "Slack"], ["email", "Email"], ["inapp", "In-app"]].map(([k, l]) => (
+              <label key={k} className="flex min-h-9 items-center gap-1.5 text-[15px]">
+                <input type="checkbox" checked={(chans ?? ["telegram", "email"]).includes(k)} onChange={(e) => {
+                  const cur = chans ?? ["telegram", "email"], next = ["telegram", "slack", "email", "inapp"].filter((c) => (c === k ? e.target.checked : cur.includes(c)));
+                  setChans(next); api.putSettings({ delivery_channels: next }).catch((er) => toast({ msg: errMsg(er) }));
+                }} />{l}
+              </label>
             ))}
           </div>
         </Row>
@@ -376,6 +398,7 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
           { key: "folder", label: "Folder", ph: "INBOX" },
           { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
           { key: "notify_to", label: "Admin reminders to", ph: "you@example.com" },
+          { key: "authserv_id", label: "Trusted authserv-id", ph: "mx.example.com (needed for email reminders)" },
         ]} />
       <Connector name="telegram" title="Telegram Bot" footer="Off by default. People link their own chat in Settings with a pairing code; only linked chats can save items, into their own library."
         fields={[

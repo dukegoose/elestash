@@ -10,8 +10,10 @@ export const ago = (iso: string) => {
   return new Date(iso).toLocaleDateString(undefined, { ...(wantsWeekday() && { weekday: "short" }), month: "short", day: "numeric", year: "numeric" });
 };
 export const exact = (iso: string) => new Date(iso).toLocaleString(undefined, wantsWeekday() ? { weekday: "short", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" } : undefined);
+let userTz: string | undefined; // the account timezone from Settings, so reminder times match what the server uses
+export const setUserTz = (z?: string) => { userTz = z; };
 export const when = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  new Date(iso).toLocaleString(undefined, { timeZone: userTz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 export const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 export const bytes = (n: number) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB");
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));

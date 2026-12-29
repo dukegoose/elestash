@@ -8,7 +8,7 @@ import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
 import { BulkBar } from "./Bulk";
 import { ThemeSwitch, useToast } from "./ui";
-import { applyTheme, errMsg, useLocal, type Theme } from "./util";
+import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
 import { HelpView, PrintButton, Tour } from "./Extras";
 import { AskView, RemindersView, SettingsView } from "./Views";
 
@@ -68,6 +68,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   // Apply server-side theme/density once; local choice already painted by the inline script.
   useEffect(() => {
     api.settings().then((s) => {
+      setUserTz(s.timezone);
       if (s.theme) applyTheme(s.theme as Theme, true);
       if (s.preferences?.density) setDensityL(s.preferences.density);
     }).catch(() => {});

@@ -102,14 +102,14 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                     <h3 className="text-sm font-semibold text-mute">Suggestions</h3>
                     {sug.tags.map((t) => (
                       <div key={`t${t.name}`} className="flex items-center gap-2 text-sm">
-                        <span className="min-w-0 flex-1 truncate">Add tag #{t.name} <span className="text-mute">· {t.reason}</span></span>
+                        <span className="min-w-0 flex-1 break-words">Add tag #{t.name} <span className="text-mute">· {t.reason}</span></span>
                         <button className="btn !min-h-9" onClick={() => run(api.patch(id, { tags: [...item.tags.filter((x) => !x.auto).map((x) => x.name), t.name] }))}>Add</button>
                         <button className="icon-btn !h-9 !w-9" aria-label={`Ignore tag ${t.name}`} onClick={() => guard(api.ignoreSuggestion(id, "tag", t.name), reload)}><X size={14} /></button>
                       </div>
                     ))}
                     {sug.pages.map((g) => (
                       <div key={`p${g.id}`} className="flex items-center gap-2 text-sm">
-                        <span className="min-w-0 flex-1 truncate">Put on page {g.name} <span className="text-mute">· {g.reason}</span></span>
+                        <span className="min-w-0 flex-1 break-words">Put on page {g.name} <span className="text-mute">· {g.reason}</span></span>
                         <button className="btn !min-h-9" onClick={() => guard(api.pageItem(g.id, id), reload)}>Add</button>
                         <button className="icon-btn !h-9 !w-9" aria-label={`Ignore page ${g.name}`} onClick={() => guard(api.ignoreSuggestion(id, "page", g.name), reload)}><X size={14} /></button>
                       </div>
