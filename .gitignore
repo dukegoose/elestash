@@ -1,13 +1,34 @@
-.venv/
-data/
+# Local data and secrets
 .env
-node_modules/
-frontend/dist/
-__pycache__/
+.env.*
+!.env.example
+data/
 *.db
 *.db-wal
 *.db-shm
+*.bak
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / frontend build
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Tooling and logs
 graphify-out/
 *.log
 server.log
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

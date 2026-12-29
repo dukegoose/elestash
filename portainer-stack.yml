@@ -1,6 +1,7 @@
 name: elestash
 # Paste into Portainer > Stacks > Add stack > Web editor. Step by step: docs/PORTAINER.md
-# The image is private on ghcr.io: add a registry in Portainer first (see the guide).
+# While the repository and package are private, add a ghcr.io registry login in Portainer first
+# (see the guide). Once the package is public, the image can be pulled without credentials.
 services:
   elestash:
     image: ghcr.io/dukegoose/elestash:latest

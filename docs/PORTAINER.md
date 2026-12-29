@@ -15,9 +15,9 @@ Elestash keeps everything (database, uploads, secret key) in one folder. The pro
    - No terminal? Create the folder `elestash` inside the `appdata` share (Shares tab, or Dynamix File Manager). Then, in Krusader or Dynamix File Manager, set the **owner to 1000 and group to 1000** (the "chown" / permissions option) on that folder, including everything inside it. If the tool has a permissions (chmod) option too, `755` is fine.
 3. Check it: `ls -ld /mnt/user/appdata/elestash` should show `1000 1000`.
 
-## Part 2: Let Portainer download the private image
+## Part 2: Let Portainer download the image
 
-The Elestash image lives on GitHub (ghcr.io) and is **private**, so Portainer needs a key to download it.
+The Elestash image lives on GitHub's container registry (ghcr.io). While the repository and package are private, Portainer needs a registry login to download it, as described below. After a public release, if the package is made public, the image can be pulled without credentials and you can skip this part.
 
 1. Sign in to GitHub. Click your picture → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
 2. Name it `portainer-elestash`, choose an expiry, and tick **only `read:packages`**. Nothing else.
@@ -36,7 +36,7 @@ The Elestash image lives on GitHub (ghcr.io) and is **private**, so Portainer ne
 2. Name it `elestash`. Choose **Web editor**.
 3. Open the file `portainer-stack.yml` from this repo, copy all of it, and paste it into the editor. It already points at `ghcr.io/dukegoose/elestash:latest` and at `/mnt/user/appdata/elestash`.
 4. (Optional) Under **Environment variables**, add `ELESTASH_SECRET_KEY` with a long random value. Leave it out and Elestash makes one and stores it in the data folder. Other settings (`ELESTASH_MAX_UPLOAD_MB`, `ELESTASH_WHISPER_MODEL`, …) have good defaults. To use a different host port than 27246, add `ELESTASH_HOST_PORT` here.
-5. If Portainer asks for a registry (for example "Registry" or "Use authentication when pulling"), pick the **ghcr.io** one you made in Part 2.
+5. If Portainer asks for a registry (for example "Registry" or "Use authentication when pulling"), pick the **ghcr.io** one you made in Part 2 (not needed once the package is public).
 6. Click **Deploy the stack**.
 7. Wait a minute. In **Containers**, `elestash` should turn **running** and then **healthy**.
 
@@ -127,8 +127,6 @@ Behind a proxy every request appears to come from the proxy, so the login rate l
 4. Set `ELESTASH_COOKIE_SECURE=true` (Cloudflare serves HTTPS).
 
 Do not rely on a published port (`27246:27246`) for this: Docker can rewrite the source address of those connections to the bridge gateway (SNAT), so every visitor looks like one proxy address and trusting it would trust everyone on that path. Use the shared network, and do not publish the port to the internet.
-
-**This home instance:** Stephen hosts Elestash on a subdomain of his home domain using his own Cloudflare Tunnel, and sets `ELESTASH_COOKIE_SECURE=true` once HTTPS works. Your address and tunnel will be different.
 
 ## Backups
 
