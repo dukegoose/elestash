@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Extension links in Settings
+- Settings → Browser extension has **Download extension** and **Install steps** links above the pairing code controls.
+
 ### Version in the sidebar
 - The desktop sidebar shows the app version (for example `v0.3.0`) next to the logo.
 

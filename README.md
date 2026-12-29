@@ -515,6 +515,9 @@ Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `fronte
 
 ### Unreleased
 
+**Settings**
+- Settings → Browser extension has **Download extension** and **Install steps** links above the pairing code controls.
+
 **Sidebar**
 - The desktop sidebar shows the app version (for example `v0.3.0`) next to the logo.
 
