@@ -1,7 +1,7 @@
 // End-to-end: real Elestash server + the unpacked Chromium extension in a persistent profile. Tests run in order and share state.
 process.env.PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS = "1"; // lets us see the service worker's own requests
 
-import { chromium, expect, test, type BrowserContext, type Page, type Worker } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Page, type Request, type Worker } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -24,6 +24,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 let server: TestServer, fixtures: Server, fixtureOrigin: string, context: BrowserContext, sw: Worker, extId: string, userDir: string, buildDir: string;
 let web: Page;
+let settle = () => {};
 const seen: { url: string; by: string }[] = []; // every http(s) request made by extension code
 
 // A second name for the same server. A refused connect withdraws that origin's permission, so the admin-token check uses this alias and leaves the main origin granted.
@@ -113,11 +114,25 @@ test.beforeAll(async () => {
   extId = new URL(sw.url()).host;
 
   const track = (url: string, by: string) => { if (/^https?:/.test(url)) seen.push({ url, by }); };
+  // A navigation request can be seen before its frame exists, and r.frame() then throws. Retry once the request has settled; if the frame is still gone, attribute it to the extension (conservative).
+  const origin = `chrome-extension://${extId}`;
+  const classify = (r: Request, final: boolean) => {
+    let frameUrl: string | undefined;
+    try { frameUrl = r.frame().url(); } catch { if (!final) return false; }
+    if (frameUrl !== undefined) { if (frameUrl.startsWith(origin)) track(r.url(), "extension-page"); return true; }
+    track(r.url(), "extension-page (frame unavailable)");
+    return true;
+  };
+  const pending = new Set<Request>();
+  settle = () => { for (const r of pending) if (classify(r, true)) pending.delete(r); };
+  const retry = (r: Request) => { if (pending.has(r) && classify(r, false)) pending.delete(r); };
   context.on("request", (r) => {
     const w = r.serviceWorker();
-    if (w?.url().startsWith(`chrome-extension://${extId}`)) track(r.url(), "service-worker");
-    else if (r.frame()?.url().startsWith(`chrome-extension://${extId}`)) track(r.url(), "extension-page");
+    if (w?.url().startsWith(origin)) track(r.url(), "service-worker");
+    else if (!classify(r, false)) pending.add(r);
   });
+  context.on("requestfinished", retry);
+  context.on("requestfailed", retry);
   mkdirSync(SHOTS, { recursive: true });
   for (const f of readdirSync(SHOTS)) rmSync(join(SHOTS, f));
 });
@@ -297,6 +312,7 @@ test.describe.serial("Save to Elestash", () => {
   });
 
   test("8. network privacy: the extension only ever contacts the Elestash server", async () => {
+    settle();
     expect(seen.length, "extension requests were observed").toBeGreaterThan(0);
     expect(seen.some((s) => s.by === "service-worker"), "service worker requests were observed").toBeTruthy();
     const configured = new Set([server.origin, alias()]); // the two addresses the tests configured (test 2)
