@@ -140,7 +140,7 @@ def test_checklist_ops(client, cap):
     assert client.post(f"{base}/{a}/toggle").json()["checklist"][0]["done"] is True
     assert client.post(f"{base}/{a}/toggle").json()["checklist"][0]["done"] is False
     assert client.patch(f"{base}/{a}", json={"text": "A!", "done": True}).json()["checklist"][0] == \
-        {"id": a, "text": "A!", "done": True, "position": 0}
+        {"id": a, "text": "A!", "done": True, "position": 0, "parent_id": None}
     added = client.post(base, json={"text": "c"}).json()
     assert [c["text"] for c in added["checklist"]] == ["A!", "b", "c"]
     assert client.delete(f"{base}/{a}").json()["checklist"][0]["text"] == "b"

@@ -3,25 +3,25 @@ import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
 import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
-import { errMsg, when } from "./util";
+import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
 // ---------------- Reminders ----------------
 export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => void; onCount: (n: number) => void }) {
   const toast = useToast();
   const [up, setUp] = useState<Reminder[]>([]), [past, setPast] = useState<Reminder[]>([]);
-  const [title, setTitle] = useState(""), [pick, setPick] = useState(false);
+  const [title, setTitle] = useState(""), [pick, setPick] = useState(false), [rep, setRep] = useState("");
   const load = useCallback(() => {
     api.reminders("upcoming").then((r) => { setUp(r); onCount(r.length); }).catch((e) => toast({ msg: errMsg(e) }));
     api.reminders("past").then(setPast).catch(() => {});
   }, []);
   useEffect(load, [load]);
   const act = (p: Promise<unknown>) => p.then(load).catch((e) => toast({ msg: errMsg(e) }));
-  const create = (d: Date) => { setPick(false); if (!title.trim()) return toast({ msg: "Add a title first" }); act(api.createReminder({ title: title.trim(), due_at: d.toISOString() })).then(() => setTitle("")); };
+  const create = (d: Date) => { setPick(false); if (!title.trim()) return toast({ msg: "Add a title first" }); act(api.createReminder({ title: title.trim(), due_at: d.toISOString(), ...(rep && { recurrence: rep === "weekly" ? { freq: "weekly", days: [(d.getDay() + 6) % 7] } : { freq: rep } }) })).then(() => setTitle("")); };
   const list = (rs: Reminder[], isUp: boolean) => rs.map((r) => (
     <li key={r.id} className="flex min-h-14 items-center gap-3 px-4 py-2">
       <button className="min-w-0 flex-1 text-left" disabled={!r.item_id} onClick={() => r.item_id && onOpen(r.item_id)}>
         <div className="truncate text-[15px]">{r.title || "Reminder"}</div>
-        <div className="tnum text-xs text-mute">{when(r.due_at)}{!isUp && ` · ${r.status}`}</div>
+        <div className="tnum text-xs text-mute">{when(r.due_at)}{r.recurrence && ` · repeats ${(JSON.parse(r.recurrence).freq as string).replace("weekdays", "every weekday")}`}{!isUp && ` · ${r.status}`}</div>
       </button>
       {isUp && <>
         <button className="icon-btn !h-11 !w-11" aria-label="Complete" onClick={() => act(api.reminderAction(r.id, "complete"))}><Check size={18} /></button>
@@ -34,6 +34,9 @@ export function RemindersView({ onOpen, onCount }: { onOpen: (id: number) => voi
     <div className="space-y-6">
       <div className="card relative flex gap-2 p-3">
         <input className="input" placeholder="Remind me to…" aria-label="Reminder title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <select className="input !w-auto" aria-label="Repeat" value={rep} onChange={(e) => setRep(e.target.value)}>
+          <option value="">Once</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+        </select>
         <button className="btn btn-primary !min-h-11" onClick={() => setPick(!pick)}><Bell size={15} />When</button>
         {pick && <div className="absolute right-3 top-full"><ReminderPicker onPick={create} onClose={() => setPick(false)} /></div>}
       </div>
@@ -78,7 +81,7 @@ export function AskView({ goSettings, onOpen, density }: { goSettings: () => voi
           onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()} />
         <button className="btn btn-primary !min-h-11" disabled={busy || !q.trim()} onClick={ask}>{busy ? "Thinking…" : "Ask"}</button>
       </div>
-      {err && <p role="alert" className="text-sm text-[#FF3B30]">{err}</p>}
+      {err && <p role="alert" className="text-sm text-[var(--danger)]">{err}</p>}
       {res && (
         <>
           <div className="card whitespace-pre-wrap p-5 text-[15px] leading-relaxed">{res.answer}</div>
@@ -316,10 +319,31 @@ function Users() {
   );
 }
 
-export function SettingsView({ density, setDensity }: { density: string; setDensity: (d: string) => void }) {
+function AppearanceExtras() {
+  const [pal, setPal] = useState(getPalette()), [font, setF] = useState(getFont()), [wd, setWd] = useState(wantsWeekday());
+  return (<>
+    <Row label="Extra theme" hint="This device only">
+      <select className={field + " cursor-pointer"} aria-label="Extra theme" value={pal} onChange={(e) => { setPal(e.target.value); setPalette(e.target.value); }}>
+        <option value="">None</option>{Object.entries(PALETTES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+      </select>
+    </Row>
+    <Row label="Font">
+      <select className={field + " cursor-pointer"} aria-label="Font" value={font} onChange={(e) => { setF(e.target.value); setFont(e.target.value); }}>
+        {Object.entries(FONTS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+    </Row>
+    <Row label="Weekday names on dates"><Switch on={wd} label="Weekday names on dates" onChange={(v) => { setWd(v); localStorage.setItem("weekday", v ? "1" : "0"); }} /></Row>
+  </>);
+}
+
+export function SettingsView({ density, setDensity, onTour }: { density: string; setDensity: (d: string) => void; onTour: () => void }) {
   const toast = useToast();
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
-  useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
+  useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); setRt(s.default_reminder_time); setChans(s.delivery_channels); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [dg, setDg] = useState({ on: false, hour: 8, channel: "chat" });
+  useEffect(() => { api.settings().then((s) => setDg({ on: s.digest_enabled, hour: s.digest_hour, channel: s.digest_channel })).catch(() => {}); }, []);
+  const putDigest = (n: typeof dg) => { setDg(n); api.putSettings({ digest_enabled: n.on, digest_hour: n.hour, digest_channel: n.channel }).catch((er) => toast({ msg: errMsg(er) })); };
   const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["UTC"];
   const [testing, setTesting] = useState(false);
   const test = async () => {
@@ -331,9 +355,10 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
     <div className="space-y-7 pb-8">
       <Group title="General">
         <Row label="Appearance"><ThemeSwitch /></Row>
+        <AppearanceExtras />
         <Row label="Timezone">
           <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
-            onChange={(e) => { setTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
+            onChange={(e) => { setTz(e.target.value); setUserTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
             {[...new Set([tz, ...zones])].map((z) => <option key={z}>{z}</option>)}
           </select>
         </Row>
@@ -345,6 +370,35 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           </div>
         </Row>
       </Group>
+      <Group title="Reminders">
+        <Row label="Default time" hint="Used when you give only a day">
+          <input type="time" className={field} aria-label="Default reminder time" value={rt}
+            onChange={(e) => { setRt(e.target.value); if (e.target.value) api.putSettings({ default_reminder_time: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }} />
+        </Row>
+        <Row label="Delivery" hint="First that works is used; in-app is the last fallback">
+          <div className="flex flex-wrap justify-end gap-x-4 gap-y-1">
+            {[["push", "Push"], ["telegram", "Telegram"], ["slack", "Slack"], ["email", "Email"], ["inapp", "In-app"]].map(([k, l]) => (
+              <label key={k} className="flex min-h-9 items-center gap-1.5 text-[15px]">
+                <input type="checkbox" checked={(chans ?? ["telegram", "email"]).includes(k)} onChange={(e) => {
+                  const cur = chans ?? ["telegram", "email"], next = ["push", "telegram", "slack", "email", "inapp"].filter((c) => (c === k ? e.target.checked : cur.includes(c)));
+                  setChans(next); api.putSettings({ delivery_channels: next }).catch((er) => toast({ msg: errMsg(er) }));
+                }} />{l}
+              </label>
+            ))}
+          </div>
+        </Row>
+      </Group>
+      <Group title="Notifications">
+        <PushRow />
+        <Row label="Morning digest" hint="Today's reminders and what you stashed yesterday"><Switch on={dg.on} label="Morning digest" onChange={(v) => putDigest({ ...dg, on: v })} /></Row>
+        {dg.on && <>
+          <Row label="Digest hour"><select className={field} aria-label="Digest hour" value={dg.hour} onChange={(e) => putDigest({ ...dg, hour: +e.target.value })}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}</select></Row>
+          <Row label="Digest via"><select className={field} aria-label="Digest channel" value={dg.channel} onChange={(e) => putDigest({ ...dg, channel: e.target.value })}>
+            <option value="chat">Chat (email if chat fails)</option><option value="email">Email (chat if email fails)</option></select></Row>
+        </>}
+      </Group>
+      <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
       {me && <Account me={me} />}
       {me && <ChatAccounts enabled={chat} />}
       <Tokens />
@@ -357,6 +411,7 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
           { key: "folder", label: "Folder", ph: "INBOX" },
           { key: "smtp_host", label: "SMTP host", ph: "for reminder emails" }, { key: "smtp_port", label: "SMTP port", type: "number" },
           { key: "notify_to", label: "Admin reminders to", ph: "you@example.com" },
+          { key: "authserv_id", label: "Trusted authserv-id", ph: "mx.example.com (email reminders stay off until set)" },
         ]} />
       <Connector name="telegram" title="Telegram Bot" footer="Off by default. People link their own chat in Settings with a pairing code; only linked chats can save items, into their own library."
         fields={[
@@ -377,5 +432,33 @@ export function SettingsView({ density, setDensity }: { density: string; setDens
         extra={<button className="btn" disabled={testing} onClick={test}>{testing ? "Testing…" : "Test Connection"}</button>} />
       </>}
     </div>
+  );
+}
+
+function PushRow() {
+  const toast = useToast();
+  const ok = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window;
+  const [on, setOn] = useState(false), [busy, setBusy] = useState(false);
+  useEffect(() => { if (ok) navigator.serviceWorker.getRegistration("/sw.js").then((r) => r?.pushManager.getSubscription()).then((s) => setOn(!!s)).catch(() => {}); }, [ok]);
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      const cur = await reg.pushManager.getSubscription();
+      if (cur) { await cur.unsubscribe(); setOn(false); }
+      else {
+        if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications were not allowed in this browser");
+        const k = (await api.pushKey()).replace(/-/g, "+").replace(/_/g, "/");
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k), (c) => c.charCodeAt(0)) });
+        await api.pushSubscribe(sub.toJSON());
+        setOn(true);
+      }
+    } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  return (
+    <Row label="Lock-screen alerts" hint={ok ? "Reminders show as “You have a reminder”, with no details" : "Needs HTTPS (or localhost). See Help."}>
+      <button className="btn" disabled={!ok || busy} onClick={toggle}>{on ? "Turn off on this device" : "Enable push"}</button>
+    </Row>
   );
 }

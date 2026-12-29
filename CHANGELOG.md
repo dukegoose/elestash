@@ -4,6 +4,19 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Added phase 3 organization, views, reminders and branding
+- Nested tags (up to 5 levels), hidden tags, and filtering by several tags with Any or All.
+- Pages that can hold the same item in more than one place, bulk cleanup with undo, and links between related items.
+- Manual reordering, card, text and border colors, and List, Board, Calendar and Flex views.
+- Extra themes (Ink, Navy, Cream, Paper), system font choices, printing to Letter, 4×6 cards or receipt rolls, a Help page and a welcome tour.
+- Checklist sub-items, chat list commands, follow-up edits from chat, tag trigger keywords and local tag and page suggestions.
+- Repeating reminders, reminder confirmation with a default time, delivery fallback across Telegram, Slack, email, Web Push and in-app, reminder commands in chat and email, and an optional morning digest.
+- Email reminder commands stay off until a trusted mail-server identifier (authserv-id) is set.
+- New Elestash logo, icons and color palette.
+- Added `docker-compose.install.yml`, a copy-paste stack for Docker Compose or Portainer that uses the prebuilt image, and documented it in the README.
+- The `latest` image tag is now published only from `main`, not from version tags.
+- README: added the logo and new screenshots of the branded app.
+
 ### Added license and public documentation
 - Elestash is now licensed under the Apache License, Version 2.0. Copyright 2026 onefortyseven creations llc.
 - Expanded the README and added screenshots, contributing guidelines, a code of conduct, a security policy, and contribution templates.

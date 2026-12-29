@@ -17,7 +17,7 @@ Elestash keeps everything (database, uploads, secret key) in one folder. The pro
 
 ## Part 2: Let Portainer download the image
 
-The Elestash image lives on GitHub's container registry (ghcr.io). While the repository and package are private, Portainer needs a registry login to download it, as described below. After a public release, if the package is made public, the image can be pulled without credentials and you can skip this part.
+The Elestash image lives on GitHub's container registry (ghcr.io). While the image package is private, Portainer needs a registry login to download it, as described below. If the package is made public, the image can be pulled without credentials and you can skip this part.
 
 1. Sign in to GitHub. Click your picture → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
 2. Name it `portainer-elestash`, choose an expiry, and tick **only `read:packages`**. Nothing else.
@@ -76,6 +76,8 @@ Open **Settings** in Elestash. Each section has an **Enabled** switch and a **Sa
 5. Only if you want reminders by email: fill in SMTP host, SMTP port and "Admin reminders to" (that address receives the administrator's reminders only).
 6. Click **Save**.
 7. Under **Users**, tap each person, type the email address(es) they will send from in **Email addresses** (separate several with commas), and click **Save links**. Mail from that address goes into that person's library. Mail from any other address is ignored, and so is mail for a disabled person. An address can belong to only one person.
+
+**Email reminder commands** ("remind me to ...", or a time reply) stay off until "Trusted authserv-id" (Email Intake) is set; they then run only when the topmost `Authentication-Results` header shows `dkim=pass`, `spf=pass` or `dmarc=pass` aligned with the sender's domain, with no failures. Set it to your mail server's identifier (the first token of that header, e.g. `mx.example.com`); only headers carrying exactly that id are trusted, so make sure your server adds one. Without a pass, the message is saved as an ordinary note and no reminder is created. Reminder confirmations are not emailed back.
 
 Reminder emails go only to the person who owns the reminder, at their linked address. Someone with no linked address gets no reminder emails (they still get Telegram reminders if they have a linked Telegram ID).
 
@@ -153,3 +155,12 @@ To restore, stop the container, put the files back, run `chown -R 1000:1000 /mnt
 - **Slack does not answer**: check Settings → Slack App is Enabled with both tokens saved, and that the app manifest was applied (Socket Mode on, `message.im` event, the three bot scopes). Then look at **Containers → elestash → Logs** for "slack connection failed". If a person's DMs are ignored they have not paired yet.
 - **"Too many attempts" when pairing**: wait about 10 minutes, then create a fresh code.
 - **Page does not load**: check the container is running and nothing else uses port 27246.
+
+## Lock-screen reminders (Web Push) and the morning digest
+
+- **Push needs HTTPS.** Browsers only allow service workers and push on `https://` addresses (and `localhost`). A plain LAN `http://` address will show "Enable push" greyed out. Use a reverse proxy with a certificate, Tailscale (`tailscale serve`) or a Cloudflare Tunnel, as in Part 6.
+- Push messages only say "You have a reminder". Elestash generates its own VAPID key on first use and stores the private half encrypted. Optionally set `ELESTASH_VAPID_SUBJECT` to a `mailto:` or `https:` contact for push services.
+- Push endpoints must be public `https` addresses on port 443; the server re-checks them on every send and never follows redirects.
+- Delivery falls back along your channel order (Settings → Reminders), e.g. Push → Telegram/Slack → Email → in-app.
+- **Morning digest** (Settings → Notifications): off by default, 08:00 in your timezone, sent once per day by chat or email (the other is the fallback).
+- **Email commands** ("list reminders", "cancel 3", "move 3 to tomorrow 5pm") work only for senders whose mail passes the Trusted authserv-id check; replies go only to that sender.
