@@ -4,6 +4,8 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Stash count and storage in Settings**: **Settings → Your data** now shows how many stashes you have (Archived included, Trash excluded) and about how much storage they use (original files, PDF previews, stored text and embeddings; Trash included, with its share shown). New `GET /api/v1/usage` endpoint (`read` scope, own data only, never cached). Display only: no quotas, no schema change.
+
 ## 0.6.1 - 2026-12-29
 
 - **Backend security**: replaced `BaseHTTPMiddleware` with a pure-ASGI security-headers and request-body size limit middleware (enforcing `max_upload_mb + 5` MiB on chunked uploads too); auto-enabled `Secure` session cookies and HSTS on HTTPS requests (direct or via trusted-proxy `X-Forwarded-Proto`); capped concurrent Argon2id password verifications, closed login rate-limit races, normalized IPv6 rate-limit keys to `/64`, and preserved active lockouts during eviction; redacted Telegram bot tokens from error logs; added per-user rate limiting (20 / 5 min) and a 60 s timeout on `/api/v1/ai/ask`.

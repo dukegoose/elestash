@@ -111,7 +111,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Protected first run**: a fresh install asks for a one-time setup code (printed in the container log, or set with `ELESTASH_SETUP_CODE`) before anyone can create the administrator account.
 - **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
 - **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
-- **Data ownership**: every person can download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
+- **Data ownership**: every person can see how many stashes they have and about how much storage they use, download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
 - **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
 - **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
 
@@ -394,6 +394,15 @@ curl -s "$ELESTASH_URL/api/v1/reminders" \
 
 **Result:** **201 Created** and a reminder for item 1 at 3 PM tomorrow in your timezone.
 
+**Check your stash count and storage**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/usage" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN"
+```
+
+**Result:** **200 OK** with your own numbers only, for example `{"stashes": 128, "archived": 12, "trash": 3, "total_bytes": 412000000, "files_bytes": 405000000, "preview_bytes": 2000000, "text_bytes": 4800000, "embedding_bytes": 200000, "trash_bytes": 24000000}`. `stashes` counts items outside Trash (Archived included in it, also shown as `archived`); `trash` is the number of items in Trash. `total_bytes` is the sum of the four byte fields and includes Trash; `trash_bytes` is the part of it in Trash. Needs a token with `read` or full access (capture-only and tags-only tokens get `403`). The response is never cached. See [Stashes and storage](#your-data-and-account-safety) for what is counted.
+
 For mobile capture, see the [iOS Shortcut guide](docs/IOS_SHORTCUT.md).
 
 ## Configuration
@@ -448,7 +457,9 @@ Details:
 
 ## Your data and account safety
 
-All of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+Except for the usage check, all of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+
+**Stashes and storage** (Settings → Your data, top two rows). Shows how many stashes you have and about how much space they use. Any signed-in user sees only their own numbers, administrators included; there is no limit or quota. The count is every item you own outside Trash, Archived and Local only items included (so it can be higher than the main feed, which hides Archived); a hint shows how many are archived. Storage is calculated fresh each time Settings opens and shows "About" because it counts content, not disk blocks: the sizes of your original uploaded files, PDF preview images, stored text (titles, notes, extracted text, transcripts, recognized image text, link metadata, checklist items, tag, page and reminder names) and search embeddings. Trash is included in the total (its files stay on the server for 30 days) and a hint shows how much of the total is in Trash; permanently deleted items disappear from the next reading. Not counted: AI models, backups, the secret key, other people's data, link-preview images (loaded from other sites), temporary files, export ZIPs, offline queues on your devices, sessions and tokens, and database overhead such as indexes, the search index and free space. A file removed by hand from the server still counts until its item is permanently deleted. The total will therefore differ from the size of the Docker volume or an export ZIP. API: `GET /api/v1/usage`.
 
 **Download my library** (Settings → Your data). Enter your password (and a two-factor code if it is on) and Elestash prepares one ZIP: `library.json` (items with extracted text and transcripts, checklists, tags, pages, links, reminders, preferences; `format_version` 1), `notes/` (one Markdown file per item) and `media/` (the original uploaded files), plus a `README.txt`. Trash is included only if you tick **Include Trash**. No passwords, sessions, tokens or connector secrets are included. The ZIP is built in a private temporary folder, can be downloaded once, and is deleted after 10 minutes or at the next server start. API: `POST /api/v1/export` (`password`, `include_trash`, `totp_code`), then `GET` the returned `download_url`.
 

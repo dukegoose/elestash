@@ -5,6 +5,7 @@ import { ItemCard } from "./Card";
 import { listFor, loadAccount, removeAllFor } from "./offlineQueue";
 import { guardSignOut } from "./offlineSync";
 import { PUSH_FLAG, checkForUpdate, disconnectPush, getSnapshot, installKind, isIOS, isStandalone, promptInstall, pushKind, subscribe, type UpdateResult } from "./pwa";
+import { usageRows, type Usage } from "./usage";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
@@ -407,8 +408,18 @@ function YourData({ totp }: { totp: boolean }) {
     } catch (e) { toast({ msg: errMsg(e) }); }
     setBusy(false);
   };
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [usageFailed, setUsageFailed] = useState(false);
+  useEffect(() => {
+    let live = true; // ignore a late answer after leaving Settings
+    api.usage().then((u) => live && setUsage(u)).catch(() => live && setUsageFailed(true));
+    return () => { live = false; };
+  }, []);
+  const ur = usageRows(usage, usageFailed);
   return (
     <Group title="Your data" footer="A ZIP with all your items, notes as Markdown, and original files. It is private to you; keep it safe. Archived and Local only items are included.">
+      <Row label="Stashes" hint={ur.stashHint}><span className="text-right text-[15px] text-mute">{ur.stashes}</span></Row>
+      <Row label="Storage used" hint={ur.storageHint}><span className="text-right text-[15px] text-mute">{ur.storage}</span></Row>
       <Row label="Include Trash"><input type="checkbox" className="h-5 w-5 cursor-pointer" aria-label="Include Trash" checked={trash} onChange={(e) => setTrash(e.target.checked)} /></Row>
       {asking && (
         <Row label="Current password">
