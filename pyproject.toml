@@ -1,6 +1,6 @@
 [project]
 name = "elestash"
-version = "0.6.2"
+version = "0.6.3"
 description = "Elestash: self-hosted, local-first app for saving and searching notes, links, voice, video and files"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

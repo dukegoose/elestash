@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.6.2` (see `pyproject.toml`). The browser extension has its own version, `0.10.1`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.6.3` (see `pyproject.toml`). The browser extension has its own version, `0.10.1`.
 
 ## Unreleased
+
+## 0.6.3 - 2026-12-30
+
+- **Fix: update notice that never clears**: if `/sw.js` reaches the browser with different bytes each time while the build is the same, the browser keeps installing a waiting worker, so "A new version of Elestash is ready" stayed on screen and **Check for updates** said a new version was ready even on the latest version. Elestash now compares the waiting worker's build with the active worker's build and only announces a real new build. If the same build is still waiting after **Reload**, the notice is not shown again for it.
 
 ## 0.6.2 - 2026-12-30
 

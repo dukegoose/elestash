@@ -486,7 +486,7 @@ wheels = [
 
 [[package]]
 name = "elestash"
-version = "0.6.2"
+version = "0.6.3"
 source = { virtual = "." }
 dependencies = [
     { name = "argon2-cffi" },

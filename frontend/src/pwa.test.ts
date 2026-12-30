@@ -76,3 +76,19 @@ test("update banner state", () => {
   assert.equal(updatePending(false, true, false), false);
   assert.equal(updatePending(false, true, true), true); // activated by another tab
 });
+
+import { realUpdate, suppressedAfterReload } from "./pwa.ts";
+test("a waiting worker with the active worker's build is not a new version", () => {
+  assert.equal(realUpdate("abc123", "abc123"), false);
+  assert.equal(realUpdate("new456", "abc123"), true);
+  assert.equal(realUpdate(null, "abc123"), true); // waiting worker does not answer
+  assert.equal(realUpdate("abc123", null), true); // active worker is older and does not answer
+  assert.equal(realUpdate("__BUILD__", "__BUILD__"), true); // unstamped dev worker
+});
+test("after Reload, the same waiting build is not announced again", () => {
+  assert.equal(suppressedAfterReload(null, "abc", true), false);
+  assert.equal(suppressedAfterReload("abc", "abc", true), true);
+  assert.equal(suppressedAfterReload("abc", "def", true), false);
+  assert.equal(suppressedAfterReload("1", null, true), true);
+  assert.equal(suppressedAfterReload("abc", "abc", false), false);
+});

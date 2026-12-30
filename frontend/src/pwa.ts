@@ -43,6 +43,19 @@ export const isGatewayResponse = (r: { type?: string; ok: boolean; status: numbe
 /** Banner state: a worker waits for this page, or another tab already activated it under us (this page's code may be older; Reload just reloads). */
 export const updatePending = (waiting: boolean, controller: boolean, swapped: boolean) => swapped || (waiting && controller);
 
+/**
+ * A waiting worker is a real update only when its build differs from the active worker's build.
+ * If /sw.js is served with different bytes but the same build (a proxy or gateway rewriting it), the browser installs it again and again.
+ * Unknown builds (older workers that do not answer) keep the old behavior.
+ */
+export const realUpdate = (waitingBuild: string | null, activeBuild: string | null) =>
+  !(waitingBuild && activeBuild && waitingBuild === activeBuild && waitingBuild !== "__BUILD__");
+
+export const RELOAD_MARK = "elestash-update-reload";
+/** After the user chose Reload, if the same build is still waiting, do not show the notice again for it. */
+export const suppressedAfterReload = (mark: string | null, waitingBuild: string | null, waiting: boolean) =>
+  !!mark && waiting && (mark === "1" || (!!waitingBuild && mark === waitingBuild));
+
 // ---- in-memory intake (never localStorage/IndexedDB), survives sign-in in the same window ----
 let sharedText = "", wantStash = false, wantSearch = false;
 export function takeIntakeFromUrl() {
@@ -78,23 +91,72 @@ export async function probeGateway() {
 
 let reg: ServiceWorkerRegistration | undefined, lastCheck = 0, reloading = false, asked = false, swapped = false, deferred: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = null;
 
+function askBuild(w: ServiceWorker | null | undefined): Promise<string | null> {
+  if (!w) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const ch = new MessageChannel();
+    const t = setTimeout(() => resolve(null), 1200);
+    ch.port1.onmessage = (e) => { clearTimeout(t); resolve(typeof e.data?.build === "string" ? e.data.build : null); };
+    try { w.postMessage({ type: "GET_BUILD" }, [ch.port2]); } catch { clearTimeout(t); resolve(null); }
+  });
+}
+
+const readMark = () => { try { return sessionStorage.getItem(RELOAD_MARK); } catch { return null; } };
+const writeMark = (v: string | null) => { try { if (v === null) sessionStorage.removeItem(RELOAD_MARK); else sessionStorage.setItem(RELOAD_MARK, v); } catch { /* private mode */ } };
+
+/** True when a waiting worker is a different build from the one controlling this page. */
+async function waitingIsNew(): Promise<boolean> {
+  if (!reg?.waiting || !navigator.serviceWorker.controller) { if (readMark()) writeMark(null); return false; }
+  const [wb, ab] = await Promise.all([askBuild(reg.waiting), askBuild(reg.active)]);
+  const mark = readMark();
+  if (!realUpdate(wb, ab)) {
+    if (mark) console.warn("Elestash: the update notice was not shown again because the same build is still waiting after Reload.");
+    return false;
+  }
+  if (suppressedAfterReload(mark, wb, true)) {
+    console.warn("Elestash: the update notice was not shown again because the same build is still waiting after Reload.");
+    return false;
+  }
+  if (mark) writeMark(null); // a different build is waiting: the earlier Reload is finished
+  return true;
+}
+
+let refreshing: Promise<boolean> | null = null;
+async function refreshUpdateState(): Promise<boolean> {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    const ready = await waitingIsNew();
+    // Another tab already activated the new worker: keep a notice whose Reload just reloads, unless this page already asked.
+    const show = ready || (swapped && !asked);
+    if (state.updateReady !== show) set({ updateReady: show, ...(show ? { dismissed: false } : {}) });
+    return ready;
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
 export type UpdateResult = "ready" | "current" | "failed" | "unavailable";
 export async function checkForUpdate(force = true): Promise<UpdateResult> {
   if (!reg) return "unavailable";
-  if (!dueForCheck(lastCheck, Date.now(), force)) return reg.waiting && navigator.serviceWorker.controller ? "ready" : "current";
+  if (!dueForCheck(lastCheck, Date.now(), force)) return (await waitingIsNew()) ? "ready" : "current";
   lastCheck = Date.now(); set({ checking: true });
   let failed = false;
   try { await reg.update(); } catch { failed = true; probeGateway(); } // offline, or a proxy login page: keep the current version
-  const ready = !!reg.waiting && !!navigator.serviceWorker.controller;
-  set({ checking: false, updateReady: updatePending(!!reg.waiting, !!navigator.serviceWorker.controller, swapped) });
+  // A newly found worker may still be installing; give it a moment to finish before deciding.
+  if (reg.installing && !reg.waiting) await new Promise((done) => { const w = reg!.installing!; const f = () => { if (w.state !== "installing") { w.removeEventListener("statechange", f); done(null); } }; w.addEventListener("statechange", f); setTimeout(() => done(null), 4000); });
+  const ready = await refreshUpdateState();
+  set({ checking: false });
   return failed ? "failed" : ready ? "ready" : "current";
 }
 /** Only called when the user chose Reload: the waiting worker takes over (controllerchange reloads once). Nothing waiting means another tab already activated it, so just reload. A timeout covers browsers that never fire controllerchange. */
 export function activateUpdate() {
   const reload = () => { if (!reloading) { reloading = true; location.reload(); } };
-  if (!reg?.waiting) return reload();
-  asked = true; setTimeout(reload, 2500);
-  reg.waiting.postMessage({ type: "SKIP_WAITING" });
+  asked = true;
+  writeMark("1");
+  const waiting = reg?.waiting;
+  if (!waiting) return reload();
+  void askBuild(waiting).then((b) => { if (b) writeMark(b); });
+  setTimeout(reload, 2500);
+  waiting.postMessage({ type: "SKIP_WAITING" });
 }
 export async function promptInstall() {
   if (!deferred) return "unavailable";
@@ -121,15 +183,15 @@ export function initPwa() {
   const had = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (asked) { if (!reloading) { reloading = true; location.reload(); } } // we asked for it
-    else if (had) { swapped = true; set({ updateReady: true, dismissed: false }); } // another tab did: keep a banner whose Reload works
+    else if (had) { swapped = true; void refreshUpdateState().then(() => { if (!state.updateReady) set({ updateReady: true, dismissed: false }); }); } // another tab did: keep a banner whose Reload works
   });
   navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((r) => {
     reg = r;
     const watch = (w: ServiceWorker | null) => w?.addEventListener("statechange", () => { // no controller yet = first install, not an update
-      if (w.state === "installed" && navigator.serviceWorker.controller) set({ updateReady: true, dismissed: false });
+      if (w.state === "installed" && navigator.serviceWorker.controller) void refreshUpdateState();
     });
     watch(r.installing); r.addEventListener("updatefound", () => watch(r.installing));
-    if (r.waiting && navigator.serviceWorker.controller) set({ updateReady: true });
+    if (r.waiting && navigator.serviceWorker.controller) void refreshUpdateState();
     checkForUpdate(false);
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(false); });
     addEventListener("online", () => checkForUpdate(false));
