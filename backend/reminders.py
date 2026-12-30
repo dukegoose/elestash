@@ -323,19 +323,26 @@ def send_digests(state, send_telegram=None, send_slack=None, now_dt=None) -> int
         hour = int(prefs.get("digest_hour", 8))
         if not hour <= local.hour < hour + 3:
             continue
-        if not state.repo.n("INSERT INTO kv SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) "
-                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
-                            f"digest:{uid}", json.dumps(local.date().isoformat()), uid):
+        today = json.dumps(local.date().isoformat())
+        seen = state.repo.q1("SELECT value FROM kv WHERE key=?", f"digest:{uid}")
+        if seen and seen["value"] == today:
             continue  # already sent today
+
+        def mark():  # False if the user vanished
+            return state.repo.n("INSERT INTO kv SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) "
+                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+                                f"digest:{uid}", today, uid)
         text = _digest_text(state, uid, tz, now_dt)
         if not text:
+            mark()  # nothing to say today; don't recompute every tick
             continue
         from .service import connector_config
         mail = mail or connector_config(state, "imap")
         order = ["email", "telegram", "slack"] if prefs.get("digest_channel") == "email" else ["telegram", "slack", "email"]
         for ch in order:
             if _send_channel(state, ch, {"user_id": uid}, text, send_telegram, send_slack, mail, subject="Your Elestash digest"):
-                n += 1
+                if mark():  # only after a channel succeeded, so a transient failure retries on the next tick
+                    n += 1
                 break
     return n
 
@@ -349,10 +356,10 @@ async def scheduler_loop(state, interval=30):
             except Exception:
                 log.exception("item expiration failed")
             tg = state.connectors.get("telegram")
-            send = (lambda uid, t: asyncio.run_coroutine_threadsafe(tg.send(uid, t), loop).result(20)) if tg else None
             loop = asyncio.get_running_loop()
+            send = (lambda uid, t, tg=tg, loop=loop: asyncio.run_coroutine_threadsafe(tg.send(uid, t), loop).result(20)) if tg else None
             sl = state.connectors.get("slack")
-            send_sl = (lambda cid, t: asyncio.run_coroutine_threadsafe(sl.send(cid, t), loop).result(20)) if sl else None
+            send_sl = (lambda cid, t, sl=sl, loop=loop: asyncio.run_coroutine_threadsafe(sl.send(cid, t), loop).result(20)) if sl else None
             await asyncio.to_thread(deliver_due, state, send, send_sl)
             await asyncio.to_thread(send_digests, state, send, send_sl)
             await asyncio.to_thread(state.purge_trash)

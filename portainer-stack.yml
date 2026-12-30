@@ -8,6 +8,9 @@ services:
     container_name: elestash
     platform: linux/amd64
     restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
       - "${ELESTASH_HOST_PORT:-27246}:27246"
     environment:

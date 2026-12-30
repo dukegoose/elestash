@@ -88,3 +88,12 @@ test("card text: title-only shows title; link body equal to URL is hidden", () =
   assert.equal(cardText(mk({ kind: "image", title: "a.png", assets: [asset("a.png")] })), "");
   assert.equal(cardText(mk({ kind: "checklist", title: "T", checklist: [row("a")] })), "");
 });
+
+import { safeHref } from "./titles.ts";
+test("safeHref allows only http(s)", () => {
+  assert.equal(safeHref("https://a.com/x"), "https://a.com/x");
+  assert.equal(safeHref("javascript:alert(1)"), null);
+  assert.equal(safeHref("data:text/html,x"), null);
+  assert.equal(safeHref(null), null);
+  assert.equal(safeHref("nope"), null);
+});

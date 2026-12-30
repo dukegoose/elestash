@@ -5,7 +5,7 @@ import { Lightbox, useToast } from "./ui";
 import { colorStyle } from "./Layouts";
 import { ago, bytes, errMsg, exact, getUserTz, host, when } from "./util";
 import { expiresSoon, lastDay, shortDay } from "./expiry";
-import { cardHeading, cardText, domain, isSelection, meaningfulTitle, previewTitle, repeatsProperty, shortLabel, sourceLabel } from "./titles";
+import { cardHeading, cardText, domain, isSelection, meaningfulTitle, previewTitle, repeatsProperty, safeHref, shortLabel, sourceLabel } from "./titles";
 
 export const tagStyle = (c: string) => ({ background: c + "26", color: c });
 export const TagChip = ({ t, onClick }: { t: Tag; onClick?: () => void }) => (
@@ -264,9 +264,9 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
   const long = text.length >= 280 || text.split("\n").length > 5;
   const mt = matchType(item, q);
   const transcript = item.kind !== "link" && item.assets.some((a) => a.kind === "voice" || a.kind === "video") ? item.content : "";
-  const browserImage = item.meta?.browser?.type === "image" && !!item.url;
+  const href = safeHref(item.url), browserImage = item.meta?.browser?.type === "image" && !!href;
   const preview = item.kind === "link" && !!item.url && !isSelection(item);
-  const srcLink = !!item.url && !preview && !item.assets.length;
+  const srcLink = !!href && !preview && !item.assets.length;
   const bare = preview && !text && !item.assets.length && !transcript;
   const top = item.checklist.filter((c) => !c.parent_id), openRows = top.filter((c) => !c.done);
 
@@ -290,7 +290,7 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
   const st = statusText(item), src = sourceLabel(item.source);
   const meta: ReactNode[] = [
     <time key="d" title={exact(item.created_at)} dateTime={item.created_at}>{ago(item.created_at)}</time>,
-    browserImage ? <a key="s" href={item.url!} target="_blank" rel="noopener noreferrer" aria-label={`Source: ${(item.meta?.title as string) || domain(item.url)}`} onClick={(e) => e.stopPropagation()} className="text-accent hover:underline">{domain(item.url)}</a> : src ? <span key="s">{src}</span> : null,
+    browserImage ? <a key="s" href={href!} target="_blank" rel="noopener noreferrer" aria-label={`Source: ${(item.meta?.title as string) || domain(item.url)}`} onClick={(e) => e.stopPropagation()} className="text-accent hover:underline">{domain(item.url)}</a> : src ? <span key="s">{src}</span> : null,
     item.pinned ? <span key="p" className="inline-flex items-center gap-0.5 text-accent"><Pin size={11} />Pinned</span> : null,
     item.done ? <span key="n" className="inline-flex items-center gap-0.5 text-accent"><Check size={12} />Done</span> : null,
     item.expires_at && !trashed ? (() => { const t = `Moves to Trash ${when(item.expires_at)}`;
@@ -306,7 +306,7 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
       onDragOver={onDropItem ? (e) => { if (e.dataTransfer.types.includes("application/x-elestash-item")) e.preventDefault(); } : undefined}
       onDrop={onDropItem ? (e) => { const d = +e.dataTransfer.getData("application/x-elestash-item"); if (d && d !== item.id) { e.preventDefault(); onDropItem(d); } } : undefined}
       style={colorStyle(item)} aria-label={`${label}, ${item.kind}, ${ago(item.created_at)}`}
-      className={`card min-w-0 cursor-pointer ${selected ? "is-selected" : ""} ${item.pinned ? "is-pinned" : ""} ${roomy && !compact ? "p-4 lg:p-5" : "p-4"}`} onClick={onOpen} tabIndex={0}
+      className={`card feed-card min-w-0 cursor-pointer ${selected ? "is-selected" : ""} ${item.pinned ? "is-pinned" : ""} ${roomy && !compact ? "p-4 lg:p-5" : "p-4"}`} onClick={onOpen} tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen()}>
       <div className="flex items-start gap-3">
         {selecting && <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent)]" checked={!!selected} readOnly aria-label={`Select ${label}`} />}
@@ -327,7 +327,7 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
             ) : <Checklist item={item} onChange={onChange} limit={5} />)}
             {preview && <LinkCard item={item} bare={bare} compact={compact} />}
             {srcLink && (
-              <a href={item.url!} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="flex min-w-0 items-center gap-1.5 text-[13px] text-accent hover:underline">
+              <a href={href!} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="flex min-w-0 items-center gap-1.5 text-[13px] text-accent hover:underline">
                 <Link2 size={14} className="shrink-0" /><span className="truncate">{[meaningfulTitle(item), domain(item.url)].filter(Boolean).join(" · ")}</span>
               </a>
             )}

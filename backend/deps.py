@@ -53,6 +53,20 @@ def client_ip(request: Request, cfg) -> str:
     return str(safe)
 
 
+def is_https(obj, cfg) -> bool:
+    """Request or ASGI scope: https directly, or via a trusted proxy that says so in X-Forwarded-Proto."""
+    scope = getattr(obj, "scope", obj)
+    if scope.get("scheme") == "https":
+        return True
+    peer = _ip(scope["client"][0]) if scope.get("client") else None
+    if peer is None or not any(peer in n for n in cfg.proxy_networks):
+        return False
+    for k, v in scope.get("headers", []):
+        if k == b"x-forwarded-proto":
+            return v.decode("latin-1").split(",")[0].strip().lower() == "https"
+    return False
+
+
 def check_origin(request: Request):
     if not security.origin_ok(request.method, request.headers, request.headers.get("host", "")):
         raise HTTPException(403, "cross-origin request blocked")

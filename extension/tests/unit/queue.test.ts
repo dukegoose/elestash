@@ -85,6 +85,23 @@ describe("ordering and backoff", () => {
     await Promise.all([q.flush(true), q.flush(true), q.flush(true)]);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it("does not resurrect an item deleted while its send was in flight", async () => {
+    down(); await q.stash(pl(), "a");
+    const id = (await store.all())[0].id;
+    send.mockReset(); send.mockImplementation(async () => { await store.remove(id); throw new ApiError("network", "down"); });
+    await q.flush(true);
+    expect(await store.all()).toEqual([]);
+  });
+  it("runs a forced follow-up when force arrives during an unforced flush", async () => {
+    down(); await q.stash(pl(), "a"); // backed off: an unforced flush skips it
+    let release!: () => void; const gate = new Promise<void>((r) => (release = r));
+    const realAll = store.all; let first = true;
+    store.all = async () => { if (first) { first = false; await gate; } return realAll(); };
+    send.mockReset(); send.mockResolvedValue({ item_id: 1, processing_status: "", warnings: [], path: "" });
+    const p1 = q.flush(), p2 = q.flush(true);
+    release(); await Promise.all([p1, p2]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("backs off 1,2,4,8,16 then caps at 30 minutes", () => {
     expect([1, 2, 3, 4, 5, 6, 9].map((a) => backoffMs(a) / 60_000)).toEqual([1, 2, 4, 8, 16, 30, 30]);
   });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, checkServerInfo, describeError, fetchTags, pairWithCode, verifyConnection } from "../api.ts";
+import { ApiError, checkServerInfo, describeError, disconnectServer, fetchTags, pairWithCode, verifyConnection } from "../api.ts";
 import { openTab, removeHostPermission, requestHostPermission, sendMessage } from "../browser.ts";
 import type { DisconnectOutcome } from "../queue.ts";
 import { QueueList, useQueue } from "../queueui.tsx";
@@ -82,7 +82,10 @@ function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: 
           c = { serverUrl: url, token: t, username: v.username, userId: v.user_id, scopes: v.scopes, expiresAt: v.expires_at, serverInstanceId: v.server_instance_id, httpWarningAccepted: needsAck, connectedAt: new Date().toISOString() };
         }
         // Reconnecting must be the same server and account, or the queued captures would be sent to the wrong place.
-        if (fixed && (c.serverUrl !== fixed.serverUrl || c.userId !== fixed.userId)) throw new Error("That is a different server or account. Disconnect first to switch.");
+        if (fixed && (c.serverUrl !== fixed.serverUrl || c.userId !== fixed.userId)) {
+          if (method === "code") await disconnectServer(url, c.token).catch(() => {}); // best-effort: revoke the token we just minted
+          throw new Error("That is a different server or account. Disconnect first to switch.");
+        }
         await commitConnection(c, b.record ?? (fixed ? await getHeaderRecord() : null));
         await sendMessage({ type: "reconnected" }).catch(() => {}); // clears the auth pause and flushes the queue
         if (c.scopes.some((s) => s === "tags:read" || s === "read")) {

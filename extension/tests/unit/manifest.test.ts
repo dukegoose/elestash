@@ -17,9 +17,13 @@ describe.each(["chromium", "firefox"] as const)("%s manifest", (target) => {
     expect(m.externally_connectable).toBeUndefined();
   });
   it("declares identity and commands", () => {
-    expect(m).toMatchObject({ manifest_version: 3, name: "Save to Elestash", version: "0.10.0", version_name: "0.10.0-dev" });
+    expect(m).toMatchObject({ manifest_version: 3, name: "Save to Elestash", version: "0.10.0", version_name: "0.10.0" });
     expect(m.commands._execute_action.suggested_key.default).toBe("Alt+Shift+E");
     expect(m.commands["stash-immediately"].suggested_key).toBeUndefined();
+  });
+  it("stamps -dev only when ELESTASH_EXT_DEV=1", () => {
+    process.env.ELESTASH_EXT_DEV = "1";
+    try { expect((buildManifest(target, undefined) as any).version_name).toBe("0.10.0-dev"); } finally { delete process.env.ELESTASH_EXT_DEV; }
   });
   it("E2E origin is only added when explicitly set", () => {
     expect((buildManifest(target, "http://127.0.0.1:27246") as any).host_permissions).toEqual(["http://127.0.0.1:27246/*"]);

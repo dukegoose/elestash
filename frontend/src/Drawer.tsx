@@ -7,7 +7,7 @@ import { ColorPicker } from "./Layouts";
 import { ExpiryButton, ReminderButton, useToast } from "./ui";
 import { lastDay, shortDay } from "./expiry";
 import { errMsg, exact, getUserTz, when } from "./util";
-import { isPlainNote, meaningfulTitle, shortLabel } from "./titles";
+import { isPlainNote, meaningfulTitle, safeHref, shortLabel } from "./titles";
 
 type Tab = "details" | "text";
 
@@ -217,7 +217,6 @@ const Row = ({ label, hint, children }: { label: string; hint?: string; children
   </div>
 );
 
-const safeHref = (u: unknown) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
 function BrowserMeta({ meta }: { meta?: Record<string, any> }) {
   if (!meta || typeof meta !== "object") return null;
   const href = safeHref(meta.canonical_url), rows: [string, string][] = [

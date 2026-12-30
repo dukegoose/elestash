@@ -51,10 +51,11 @@ def create_user(body: NewUser, p: Principal = Depends(require_admin), state: App
     if not NAME_RE.fullmatch(name):
         raise HTTPException(422, "username may use letters, numbers and . _ @ - only")
     _check_pw(body.password)
+    pw = security.hash_password(body.password)  # ~100 ms Argon2id: keep it out of the DB lock
     with state.repo.lock:
         if state.repo.get_user_by_name(name):
             raise HTTPException(409, "username already taken")
-        uid = state.repo.create_user(name, security.hash_password(body.password))
+        uid = state.repo.create_user(name, pw)
     return state.repo.get_user(uid)
 
 
