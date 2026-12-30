@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import security
+from .. import security, totp
 from ..deps import Principal, client_ip, get_state, session_user
 from ..service import AppState
 
@@ -44,17 +44,25 @@ Dates are UTC (ISO 8601). Treat this archive as private: it contains your whole 
 class ExportIn(BaseModel):
     password: str = Field(min_length=1, max_length=256)
     include_trash: bool = False
+    totp_code: str = Field(default="", max_length=64)  # authenticator or recovery code; required when two-factor is on
 
 
-def verify_credentials(state: AppState, request: Request, p: Principal, password: str):
-    """Re-entered credentials for sensitive actions. Extend here (e.g. a two-factor code) so every caller gets it."""
-    keys = [f"export:{p.user_id}", f"exportip:{client_ip(request, state.settings)}"]
+def verify_credentials(state: AppState, request: Request, p: Principal, password: str, totp_code: str | None = "", *, scope="export", second_factor=True):
+    """Re-entered credentials for sensitive actions: password, plus a two-factor code when the account has two-factor on."""
+    keys = [f"{scope}:{p.user_id}", f"{scope}ip:{client_ip(request, state.settings)}"]
     if any(state.limiter.blocked(k) for k in keys):
         raise HTTPException(429, "too many failed attempts; try again later")
     if not security.verify_password(state.repo.get_user_pw(p.user_id)["password_hash"], password):
         for k in keys:
             state.limiter.fail(k)
         raise HTTPException(403, "current password is incorrect")
+    if second_factor and state.repo.get_user(p.user_id)["totp_enabled"]:
+        if not totp_code:
+            raise HTTPException(403, "enter your authenticator or recovery code")
+        if not totp.verify_second_factor(state.repo, state.settings.secret_key, state.fernet, p.user_id, totp_code):
+            for k in keys:
+                state.limiter.fail(k)
+            raise HTTPException(403, "the code is incorrect or was already used")
     for k in keys:
         state.limiter.reset(k)
 
@@ -176,7 +184,7 @@ def _build(state: AppState, snap: dict, include_trash: bool, dest: Path) -> list
 
 @router.post("")
 def prepare(body: ExportIn, request: Request, p: Principal = Depends(session_user), state: AppState = Depends(get_state)):
-    verify_credentials(state, request, p, body.password)
+    verify_credentials(state, request, p, body.password, body.totp_code)
     uid = p.user_id
     with state.export_lock:
         if uid in state.export_active:
@@ -200,6 +208,8 @@ def prepare(body: ExportIn, request: Request, p: Principal = Depends(session_use
         missing = _build(state, snap, body.include_trash, dest)
         name = f"elestash-library-{datetime.now(UTC):%Y%m%d-%H%M%S}.zip"
         with state.export_lock:
+            if not state.repo.get_user(uid):  # account deleted while the ZIP was being built
+                raise HTTPException(404, "account no longer exists")
             state.exports[eid] = {"uid": uid, "path": str(dest), "expires": time.monotonic() + TTL, "filename": name}
         t = threading.Timer(TTL, _drop, (state, eid))
         t.daemon = True  # startup also wipes the folder, so a missed timer is harmless

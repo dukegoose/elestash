@@ -82,7 +82,7 @@ def _remind(state, uid, text: str) -> str | None:
         title = re.sub(r"\s+", " ", WHEN_STRIP.sub(" ", m[1])).strip(" ,.-") or m[1].strip()
         got = _schedule(state, uid, title, m[1])
         if not got:
-            state.repo.kv_set(key, {"title": title[:500], "at": now})
+            state.repo.kv_set_user(uid, key, {"title": title[:500], "at": now})
             return "When should I remind you? Reply with a time, e.g. “tomorrow at 3pm” or “every weekday at 8am”."
         state.repo.x("DELETE FROM kv WHERE key=?", key)
         return _create(state, uid, title[:500], got)
@@ -143,7 +143,7 @@ def _create(state, uid, title, got) -> str:
     rid = state.repo.create_reminder(uid, title, due, recurrence=rule)
     msg = f"Reminder set: “{title}” — {_fmt(state, uid, due)}" + (f". Repeats {_every(rule)}" if rule else "")
     if defaulted:
-        state.repo.kv_set(f"rpending:{uid}", {"rid": rid, "at": time.time()})
+        state.repo.kv_set_user(uid, f"rpending:{uid}", {"rid": rid, "at": time.time()})
         msg += ". Reply with a time (e.g. “at 4pm”) within 10 minutes to change it"
     return msg + " ✓"
 

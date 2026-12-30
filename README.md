@@ -26,6 +26,7 @@ Elestash is a self-hosted app that lets individuals, households and small teams 
 - [Usage](#usage)
 - [Configuration](#configuration)
 - [First run and users](#first-run-and-users)
+- [Your data and account safety](#your-data-and-account-safety)
 - [Connectors](#connectors)
 - [More screenshots](#more-screenshots)
 - [Reverse proxy and HTTPS](#reverse-proxy-and-https)
@@ -106,6 +107,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Protected first run**: a fresh install asks for a one-time setup code (printed in the container log, or set with `ELESTASH_SETUP_CODE`) before anyone can create the administrator account.
 - **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
 - **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
+- **Data ownership**: every person can download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
 - **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
 - **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
 
@@ -412,12 +414,31 @@ Details:
 
 - **Administrator**: can create, disable/re-enable, reset the password of, and remove users, and change server-wide settings (AI provider, email, Telegram and Slack connectors). The administrator **cannot read other people's libraries**, and the administrator account cannot be disabled or removed. Account management needs a signed-in browser session; API tokens never carry administrator rights.
 - **Everyone** can change their own password, create their own API tokens, and set their own theme and timezone. The token scope called `admin` means "full access to my own library", not server administrator.
-- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens and links; user IDs are never reused.
+- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens, links and chat/email mappings; user IDs are never reused. People can also delete their own account (see below).
 - **Telegram and email**: the administrator links each sender address to one user. Messages land in that user's library; unlinked senders and disabled users are ignored. Reminders go only to the owner (by email, only to their linked address; the administrator's reminders use the configured "Admin reminders to" address).
 - **Chat pairing**: each person links their own Telegram or Slack account in **Settings → Stash from Chat** with a one-time code (8 characters, works once, expires after 10 minutes, a new code replaces the old one; only a hash is stored). A code can never take over a chat account that already belongs to someone else, and wrong guesses are rate limited per sender and for the whole server. Telegram IDs the administrator set up earlier keep working.
 - **API tokens** write into the library of the user who created them.
 - The AI provider is one server-wide setting: when enabled, each user's questions and their own matching items are sent to it.
 - `GET /health` is public and minimal (status, version, model-loaded flags); it contains no counts or user data.
+
+## Your data and account safety
+
+All of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+
+**Download my library** (Settings → Your data). Enter your password (and a two-factor code if it is on) and Elestash prepares one ZIP: `library.json` (items with extracted text and transcripts, checklists, tags, pages, links, reminders, preferences; `format_version` 1), `notes/` (one Markdown file per item) and `media/` (the original uploaded files), plus a `README.txt`. Trash is included only if you tick **Include Trash**. No passwords, sessions, tokens or connector secrets are included. The ZIP is built in a private temporary folder, can be downloaded once, and is deleted after 10 minutes or at the next server start. API: `POST /api/v1/export` (`password`, `include_trash`, `totp_code`), then `GET` the returned `download_url`.
+
+**Sign out everywhere** (Settings → Account). Ends every web session, including this one. Tick **Also disconnect API tokens, browser extensions, and push notifications** to revoke those too; otherwise they stay active. Email, Telegram and Slack saving connections are separate: signing out never removes them, only deleting your account does (the administrator can also edit the email and Telegram links). API: `POST /api/v1/auth/logout-all` with `{"disconnect_integrations": false}`.
+
+**Two-factor sign-in** (Settings → Account). Optional, per person, with any authenticator app (TOTP). Setup shows a secret key and an `otpauth://` link, asks for one code, then shows 8 one-time **recovery codes**; save them somewhere safe. Turning it on signs out your other devices. Sign-in then asks for a code after the password (an authenticator or recovery code); the same is required to export, disable two-factor, regenerate recovery codes or delete the account. API tokens and extension connections are not affected. The secret is encrypted at rest with the server secret key and recovery codes are stored only as hashes. API: `/api/v1/auth/totp/{setup,confirm,disable,recovery-codes}` and `POST /api/v1/auth/login/totp`.
+
+If someone loses their authenticator **and** recovery codes:
+
+- **A non-admin user**: the administrator opens Settings → Users and chooses **Reset 2FA** for them. That also signs them out.
+- **The administrator**: on the server, run `docker exec <container> python -m backend.reset_totp <username>`. It works only with access to the server, turns two-factor off for that account and ends its sessions.
+
+**Delete account** (Settings, last group, non-administrators only). Enter your password, a two-factor code if it is on, and type your exact username. Deletion is immediate and permanent: your items, archive, Trash, media files, search and AI data, reminders, push subscriptions, API tokens, extension connections, sessions, two-factor data, and chat and email mappings are all removed, and any waiting export is discarded. The account is disabled first so nothing can be added while it is removed. Download your library first. **Backups are not touched**: any server backup made earlier still contains your data until that backup is deleted. The administrator account cannot delete itself in this release (it can export its library and remove other users). API: `DELETE /api/v1/auth/account` with `{"password", "username", "totp_code"}`.
+
+**Backups and two-factor:** a backup must include `.secret_key` (or you must keep the same `ELESTASH_SECRET_KEY`). Two-factor secrets are encrypted with it, so a restore without the key leaves everyone with two-factor on unable to sign in until the administrator resets it.
 
 ## Connectors
 
@@ -454,7 +475,7 @@ Do not expose the port directly to the internet. Put Elestash behind an HTTPS re
 
 ## Backups
 
-Everything for all users is in the data folder: `elestash.db`, `uploads/`, `.secret_key` and `models/` (models can be skipped). Older installs may have `capture.db`; Elestash keeps using it. Keep `.secret_key`, because saved connector secrets cannot be read without it.
+Everything for all users is in the data folder: `elestash.db`, `uploads/`, `.secret_key` and `models/` (models can be skipped). Older installs may have `capture.db`; Elestash keeps using it. Keep `.secret_key`, because saved connector secrets and two-factor secrets cannot be read without it. Backups keep data that users later delete (including deleted accounts) until you remove the backup.
 
 To back up, stop the container, copy the whole data folder, and start it again. To restore, stop the container, put the files back (owned by user 1000 for the image), and start it. With Docker Compose the data is in the `elestash_data` volume.
 
@@ -510,6 +531,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Argon2id password hashing; SHA-256-hashed session and API tokens (API tokens are shown once).
 - HttpOnly, SameSite=Lax cookies, with an optional `Secure` flag; same-origin check on cookie-authenticated writes.
 - Login rate limiting.
+- Optional two-factor sign-in (TOTP) with hashed recovery codes; secrets are Fernet-encrypted at rest. Export, sign-out-everywhere and account deletion are browser-session only and re-check the password (and two-factor code).
 - A one-time setup code protects first-run administrator creation. It is held in memory, printed in the container log (anyone who can read the log can see it), cleared once the administrator exists, and limited to 5 wrong attempts per 5 minutes per client address.
 - Connector secrets are Fernet-encrypted (key derived from `ELESTASH_SECRET_KEY`) and never returned by the API.
 - SSRF guard on every fetch and redirect hop (public IPs only, connection pinned to the validated IP).

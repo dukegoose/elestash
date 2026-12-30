@@ -5,6 +5,7 @@ import secrets
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
@@ -64,7 +65,13 @@ class AppState:
         self.unlink(self.repo.hard_delete(uid, ids))
 
     def remove_user(self, uid):
+        """Disable first (sessions/tokens revoked, new requests refused), then delete rows, files and prepared exports."""
+        self.repo.set_disabled(uid, True)
         self.unlink(self.repo.remove_user(uid))
+        with self.export_lock:  # after the delete: an export finishing now sees the user gone and discards itself
+            gone = [self.exports.pop(k) for k in [k for k, e in self.exports.items() if e["uid"] == uid]]
+        for e in gone:
+            Path(e["path"]).unlink(missing_ok=True)
 
 
 # ---------- connector config (secrets encrypted at rest) ----------
@@ -190,7 +197,7 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
         raise
     sync_auto_tags(repo, uid, iid, literal)
     if source in CHAT_SOURCES:  # #17: a bare follow-up (#tag, page:, colour) applies to this item for a few minutes
-        repo.kv_set(f"last:{uid}:{source}", {"id": iid, "at": time.time()})
+        repo.kv_set_user(uid, f"last:{uid}:{source}", {"id": iid, "at": time.time()})
     manual = list(dict.fromkeys([*(tags or []), *([] if literal else extract_hashtags(f"{title} {text}"))]))
     repo.add_manual_tags(uid, iid, manual)
     repo.add_to_pages(uid, iid, pages)

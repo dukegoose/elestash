@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -135,6 +135,17 @@ CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archive
 V12_COLS = {"items": {"expires_at": "TEXT"}}  # UTC, NULL = never expires
 SCHEMA_V12 = """
 CREATE INDEX IF NOT EXISTS idx_items_expires_at ON items(expires_at) WHERE expires_at IS NOT NULL AND deleted_at IS NULL;
+"""
+# v13 = two-factor sign-in. user ids are INTEGER (as users.id), so the FKs are too.
+SCHEMA_V13 = """
+CREATE TABLE IF NOT EXISTS user_totp(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, secret_enc TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0, pending_expires_at TEXT, last_step INTEGER, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS totp_recovery(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL, used_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_totp_recovery_user ON totp_recovery(user_id, code_hash);
+CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, failed_attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_login_challenges_user ON login_challenges(user_id);
 """
 V9_COLS = {"reminders": {"recurrence": "TEXT", "channels": "TEXT"}}  # JSON rule / ordered channel list
 V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
@@ -312,6 +323,8 @@ class Repo:
                 self._add_cols(V12_COLS)
                 for st in _stmts(SCHEMA_V12):
                     c.execute(st)
+                for st in _stmts(SCHEMA_V13):
+                    c.execute(st)
                 c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
@@ -422,16 +435,18 @@ class Repo:
     def _flags(u):
         if u:
             u["is_admin"], u["disabled"] = bool(u["is_admin"]), bool(u["disabled"])
+            if "totp_enabled" in u:
+                u["totp_enabled"] = bool(u["totp_enabled"])
         return u
 
     def get_user(self, uid):
-        return self._flags(self.q1("SELECT id,username,created_at,is_admin,disabled FROM users WHERE id=?", uid))
+        return self._flags(self.q1("SELECT id,username,created_at,is_admin,disabled,EXISTS(SELECT 1 FROM user_totp t WHERE t.user_id=users.id AND t.enabled=1) AS totp_enabled FROM users WHERE id=?", uid))
 
     def get_user_pw(self, uid):
         return self.q1("SELECT * FROM users WHERE id=?", uid)
 
     def list_users(self):
-        users = self.q("SELECT id,username,created_at,is_admin,disabled FROM users ORDER BY id")
+        users = self.q("SELECT id,username,created_at,is_admin,disabled,EXISTS(SELECT 1 FROM user_totp t WHERE t.user_id=users.id AND t.enabled=1) AS totp_enabled FROM users ORDER BY id")
         for u in users:
             self._flags(u)
             u["mappings"] = self.mappings(u["id"])
@@ -441,12 +456,14 @@ class Repo:
         with self.tx():
             self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
             self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
 
     def reset_password(self, uid, pw_hash):
         """Admin reset: new password, all sessions ended, API tokens revoked."""
         with self.tx():
             self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
             self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
             self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
 
     def logout_all(self, uid, integrations: bool):
@@ -462,6 +479,7 @@ class Repo:
         with self.tx():
             self.x("UPDATE users SET disabled=? WHERE id=?", int(disabled), uid)
             if disabled:
+                self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
                 self.x("DELETE FROM sessions WHERE user_id=?", uid)
                 self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
 
@@ -474,13 +492,74 @@ class Repo:
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
             self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
             self.x("DELETE FROM kv WHERE key=?", f"digest:{uid}")
+            self.x("DELETE FROM kv WHERE key LIKE ?", f"last:{uid}:%")  # chat capture follow-up targets
             self.x("DELETE FROM users WHERE id=?", uid)
         self._emb_drop(uid)
         return files
 
     def purge_expired_auth(self) -> int:
         now = now_iso()
-        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM extension_pairing_codes WHERE expires_at<?", now)
+        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM extension_pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM login_challenges WHERE expires_at<?", now)
+
+    # ---- two-factor ----
+    def totp_row(self, uid):
+        return self.q1("SELECT * FROM user_totp WHERE user_id=?", uid)
+
+    def totp_begin(self, uid, secret_enc, expires_at):
+        """Store a pending (not yet enabled) secret; replaces an earlier pending one. Caller has checked it is not enabled."""
+        self.x("INSERT INTO user_totp(user_id,secret_enc,enabled,pending_expires_at,last_step,updated_at) VALUES(?,?,0,?,NULL,?) "
+               "ON CONFLICT(user_id) DO UPDATE SET secret_enc=excluded.secret_enc, pending_expires_at=excluded.pending_expires_at, "
+               "last_step=NULL, updated_at=excluded.updated_at WHERE enabled=0", uid, secret_enc, expires_at, now_iso())
+
+    def totp_claim_step(self, uid, step) -> bool:
+        """Atomic replay guard: True only for the first use of a step newer than any accepted before."""
+        return self.n("UPDATE user_totp SET last_step=? WHERE user_id=? AND enabled=1 AND (last_step IS NULL OR last_step<?)", step, uid, step) == 1
+
+    def totp_enable(self, uid, step, code_hashes, keep_session=None) -> bool:
+        with self.tx():
+            if self.n("UPDATE user_totp SET enabled=1, pending_expires_at=NULL, last_step=?, updated_at=? WHERE user_id=? AND enabled=0",
+                      step, now_iso(), uid) != 1:
+                return False
+            self.set_recovery(uid, code_hashes)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
+            self.x("DELETE FROM sessions WHERE user_id=? AND token_hash IS NOT ?", uid, keep_session)
+        return True
+
+    def set_recovery(self, uid, code_hashes):
+        with self.tx():
+            self.x("DELETE FROM totp_recovery WHERE user_id=?", uid)
+            for h in code_hashes:
+                self.x("INSERT INTO totp_recovery(user_id,code_hash) VALUES(?,?)", uid, h)
+
+    def consume_recovery(self, uid, code_hash) -> bool:
+        return self.n("UPDATE totp_recovery SET used_at=? WHERE id=(SELECT id FROM totp_recovery WHERE user_id=? AND code_hash=? AND used_at IS NULL LIMIT 1) "
+                      "AND used_at IS NULL", now_iso(), uid, code_hash) == 1
+
+    def totp_reset(self, uid, end_sessions=False):
+        """Remove two-factor entirely (disable / admin reset / local CLI) and drop pending sign-ins."""
+        with self.tx():
+            for t in ("user_totp", "totp_recovery", "login_challenges") + (("sessions",) if end_sessions else ()):
+                self.x(f"DELETE FROM {t} WHERE user_id=?", uid)
+
+    def create_challenge(self, token_hash, uid, expires_at):
+        self.x("INSERT INTO login_challenges VALUES(?,?,?,0,?)", token_hash, uid, expires_at, now_iso())
+
+    def get_challenge(self, token_hash):
+        r = self.q1("SELECT * FROM login_challenges WHERE token_hash=?", token_hash)
+        if r and r["expires_at"] < now_iso():
+            self.delete_challenge(token_hash)
+            return None
+        return r
+
+    def challenge_attempt(self, token_hash) -> bool:
+        """Reserve one of the 5 tries before checking the code, so parallel guesses cannot exceed the cap."""
+        return self.n("UPDATE login_challenges SET failed_attempts=failed_attempts+1 WHERE token_hash=? AND failed_attempts<5", token_hash) == 1
+
+    def prune_challenge(self, token_hash):
+        self.x("DELETE FROM login_challenges WHERE token_hash=? AND failed_attempts>=5", token_hash)
+
+    def delete_challenge(self, token_hash) -> bool:
+        return self.n("DELETE FROM login_challenges WHERE token_hash=?", token_hash) == 1
 
     def create_session(self, token_hash, uid, expires_at):
         self.x("INSERT INTO sessions VALUES(?,?,?)", token_hash, uid, expires_at)
@@ -610,11 +689,16 @@ class Repo:
     def kv_set(self, key, value):
         self.x("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, json.dumps(value))
 
+    def kv_set_user(self, uid, key, value):
+        """kv_set for a user-scoped key; no-op once the user is gone, so late work cannot resurrect it."""
+        self.x("INSERT INTO kv SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) "
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, json.dumps(value), uid)
+
     def prefs(self, uid) -> dict:
         return self.kv_get(prefs_key(uid), {}) or {}
 
     def set_prefs(self, uid, prefs: dict):
-        self.kv_set(prefs_key(uid), prefs)
+        self.kv_set_user(uid, prefs_key(uid), prefs)
 
     # ---- tags ----
     def _tag_id(self, uid, name, color=None) -> int:

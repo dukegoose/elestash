@@ -4,6 +4,12 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Data ownership and account safety
+- **Full library export**: Settings → Your data downloads one ZIP with `library.json`, a Markdown file per item, and the original files; optionally includes Trash. Needs your password (and two-factor code). API: `POST /api/v1/export`, then `GET /api/v1/export/{id}` (single use, expires after 10 minutes).
+- **Sign out everywhere**: ends all web sessions, optionally also revokes API tokens, extensions and push subscriptions. Email, Telegram and Slack saving connections are unaffected. API: `POST /api/v1/auth/logout-all`.
+- **Two-factor sign-in** (optional TOTP, 8 recovery codes): `POST /api/v1/auth/login/totp` and `/api/v1/auth/totp/*`. Secrets are encrypted with the server secret key, so backups must keep it. The administrator can **Reset 2FA** for a user; for the administrator run `docker exec <container> python -m backend.reset_totp <username>`. Upgrading adds three tables after the usual pre-migration backup; nobody has two-factor on by default.
+- **Permanent account deletion**: Settings → Delete account (non-administrators) removes the whole library, files, sessions, tokens, reminders, chat/email mappings and chat follow-up keys at once. Older server backups keep the data until removed. API: `DELETE /api/v1/auth/account`. Administrators cannot delete themselves in this release. Removing a user now also clears their `last:<id>:<source>` chat keys, and late background work can no longer recreate data for a removed user.
+
 ### First-run setup protection
 - A fresh install now requires a one-time setup code to create the administrator account, so someone who reaches the page first cannot take it. Elestash prints a random code in the container log at startup (`docker logs elestash`; in Portainer, Containers → elestash → Logs). A restart before setup finishes prints a new code.
 - Automated installs can set `ELESTASH_SETUP_CODE` (12 to 256 characters). It is never logged. There is no option to turn the check off.

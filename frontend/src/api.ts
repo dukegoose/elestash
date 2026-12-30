@@ -16,8 +16,8 @@ export type TagInfo = { id: number; name: string; color: string; count: number; 
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string; recurrence?: string | null; time_defaulted?: boolean };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at?: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
-export type Me = { id: number; username: string; is_admin: boolean; mappings: Mappings };
-export type UserRow = { id: number; username: string; is_admin: boolean; disabled: boolean; created_at: string; mappings: Mappings };
+export type Me = { id: number; username: string; is_admin: boolean; totp_enabled: boolean; mappings: Mappings };
+export type UserRow = { id: number; username: string; is_admin: boolean; totp_enabled: boolean; disabled: boolean; created_at: string; mappings: Mappings };
 export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
   theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean; chat_enabled: { telegram: boolean; slack: boolean };
@@ -61,11 +61,18 @@ export type Filter = { kind?: string; source?: string; tag?: string; tags?: stri
 export const api = {
   setupStatus: () => get<{ setup_required: boolean }>("/api/v1/auth/setup-status"),
   setup: (username: string, password: string, setup_code: string) => req("POST", "/api/v1/auth/setup", { username, password, setup_code }),
-  login: (username: string, password: string) => req("POST", "/api/v1/auth/login", { username, password }),
+  login: (username: string, password: string) => req<{ totp_required?: boolean; challenge?: string }>("POST", "/api/v1/auth/login", { username, password }),
+  loginTotp: (challenge: string, code: string) => req("POST", "/api/v1/auth/login/totp", { challenge, code }),
+  totpSetup: (password: string) => req<{ secret: string; otpauth_url: string }>("POST", "/api/v1/auth/totp/setup", { password }),
+  totpConfirm: (code: string) => req<{ recovery_codes: string[] }>("POST", "/api/v1/auth/totp/confirm", { code }),
+  totpDisable: (password: string, code: string) => req("POST", "/api/v1/auth/totp/disable", { password, code }),
+  totpRecovery: (password: string, code: string) => req<{ recovery_codes: string[] }>("POST", "/api/v1/auth/totp/recovery-codes", { password, code }),
+  resetTotp: (id: number) => req("POST", `/api/v1/users/${id}/reset-totp`),
   logout: () => req("POST", "/api/v1/auth/logout"),
   me: () => get<Me>("/api/v1/auth/me"),
   updateStatus: () => get<UpdateInfo>("/api/v1/update"), // administrator only; cached server-side, never triggers a fetch
-  exportLibrary: (password: string, include_trash: boolean) => req<{ download_url: string; filename: string; missing_files: { filename: string }[] }>("POST", "/api/v1/export", { password, include_trash }),
+  exportLibrary: (password: string, include_trash: boolean, totp_code = "") => req<{ download_url: string; filename: string; missing_files: { filename: string }[] }>("POST", "/api/v1/export", { password, include_trash, totp_code }),
+  deleteAccount: (password: string, username: string, totp_code = "") => req("DELETE", "/api/v1/auth/account", { password, username, totp_code }),
   logoutAll: (disconnect_integrations: boolean) => req("POST", "/api/v1/auth/logout-all", { disconnect_integrations }),
   changePassword: (current_password: string, new_password: string) => req("POST", "/api/v1/auth/password", { current_password, new_password }),
   users: () => get<{ users: UserRow[] }>("/api/v1/users").then((r) => r.users),

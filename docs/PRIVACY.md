@@ -37,3 +37,11 @@ Stored on your device only: server address, token, username, preferences, cached
 - **Edge Add-ons:** same as Chrome.
 
 The extension's source is public: https://github.com/dukegoose/elestash (folder `extension/`). Questions: open an issue in that repository.
+
+## Your data on your Elestash server
+These points concern the Elestash server itself, which you or your administrator run; the developers still receive nothing.
+- **Export**: any user can download their whole library (items, notes as Markdown, original files, reminders, preferences) as a ZIP. It needs a browser session and the password (plus a two-factor code if enabled). The ZIP is built in a private temporary folder, downloadable once and deleted after 10 minutes or at server start. It contains no passwords, sessions, tokens or connector secrets.
+- **Sign out everywhere**: ends all web sessions, optionally also API tokens, extension connections and push notifications. Email, Telegram and Slack saving connections stay until the account is deleted or the link is removed.
+- **Two-factor sign-in**: the authenticator secret is stored encrypted with the server's secret key; recovery codes are stored only as hashes. A backup without that key cannot decrypt secrets.
+- **Account deletion**: a user can permanently delete their own account (administrators cannot in this release). Items, Trash, files, search and embedding data, reminders, push subscriptions, tokens, sessions, two-factor data and chat/email links are removed immediately.
+- **Backups**: server backups made before a deletion still contain that data until the backup is deleted. Treat backups as private and remove old ones.

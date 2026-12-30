@@ -323,8 +323,9 @@ def send_digests(state, send_telegram=None, send_slack=None, now_dt=None) -> int
         hour = int(prefs.get("digest_hour", 8))
         if not hour <= local.hour < hour + 3:
             continue
-        if not state.repo.n("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
-                            f"digest:{uid}", json.dumps(local.date().isoformat())):
+        if not state.repo.n("INSERT INTO kv SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+                            f"digest:{uid}", json.dumps(local.date().isoformat()), uid):
             continue  # already sent today
         text = _digest_text(state, uid, tz, now_dt)
         if not text:
