@@ -3,7 +3,8 @@ import { ApiError, checkServerInfo, describeError, fetchTags, pairWithCode, veri
 import { openTab, removeHostPermission, requestHostPermission, sendMessage } from "../browser.ts";
 import type { DisconnectOutcome } from "../queue.ts";
 import { QueueList, useQueue } from "../queueui.tsx";
-import { getConnection, getPrefs, setCachedTags, setConnection, setPrefs, DEFAULT_PREFS, type Connection, type Prefs } from "../storage.ts";
+import { buildRecord, CLOUDFLARE_PRESET, HTTPS_ONLY, MAX_HEADERS, type Header } from "../headers.ts";
+import { clearHeaderRecord, commitConnection, getConnection, getHeaderRecord, getPrefs, replaceHeaders, setCachedTags, setPrefs, DEFAULT_PREFS, type Connection, type Prefs } from "../storage.ts";
 import { isLanHttp, parseServerUrl } from "../url.ts";
 import { Mark, useTheme } from "../ui.tsx";
 
@@ -46,8 +47,10 @@ function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: 
   const [ack, setAck] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<Header[]>([]);
 
   const parsed = parseServerUrl(server);
+  const isHttp = parsed.ok && !parsed.url.startsWith("https:");
   const needsAck = parsed.ok && isLanHttp(parsed.url);
 
   const connect = async (method: "code" | "token") => {
@@ -57,27 +60,33 @@ function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: 
     if (method === "code" && !code.trim()) return setError("Enter the pairing code from Elestash.");
     if (method === "token" && !token.trim()) return setError("Paste an API token.");
     const url = parsed.url;
+    const entered = rows.filter((r) => r.name || r.value);
+    if (entered.length && isHttp) return setError(HTTPS_ONLY);
+    const b = buildRecord(url, entered);
+    if (!b.ok) return setError(b.error);
+    // Unsaved headers go straight into the calls below; with none entered, a reconnect keeps using the stored ones.
+    const custom = b.record ?? (fixed ? undefined : null);
     setBusy(true);
     try {
       // First await in the click handler: the permission prompt needs the user gesture.
       if (!(await requestHostPermission(url))) throw new Error("Permission to reach your server was not granted.");
       try {
-        await checkServerInfo(url);
+        await checkServerInfo(url, custom);
         let c: Connection;
         if (method === "code") {
-          const p = await pairWithCode(url, code);
+          const p = await pairWithCode(url, code, custom);
           c = { serverUrl: url, token: p.token, username: p.username, userId: p.user_id, scopes: p.scopes, expiresAt: p.expires_at, serverInstanceId: p.server_instance_id, httpWarningAccepted: needsAck, connectedAt: new Date().toISOString() };
         } else {
           const t = token.trim();
-          const v = await verifyConnection(url, t);
+          const v = await verifyConnection(url, t, custom);
           c = { serverUrl: url, token: t, username: v.username, userId: v.user_id, scopes: v.scopes, expiresAt: v.expires_at, serverInstanceId: v.server_instance_id, httpWarningAccepted: needsAck, connectedAt: new Date().toISOString() };
         }
         // Reconnecting must be the same server and account, or the queued captures would be sent to the wrong place.
         if (fixed && (c.serverUrl !== fixed.serverUrl || c.userId !== fixed.userId)) throw new Error("That is a different server or account. Disconnect first to switch.");
-        await setConnection(c);
+        await commitConnection(c, b.record ?? (fixed ? await getHeaderRecord() : null));
         await sendMessage({ type: "reconnected" }).catch(() => {}); // clears the auth pause and flushes the queue
         if (c.scopes.some((s) => s === "tags:read" || s === "read")) {
-          await fetchTags(url, c.token).then(setCachedTags).catch(() => {});
+          await fetchTags(url, c.token, custom).then(setCachedTags).catch(() => {});
         }
         onConnected(c);
       } catch (e) {
@@ -116,6 +125,7 @@ function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: 
           </label>
         </div>
       )}
+      <HeaderFields rows={rows} setRows={setRows} isHttp={isHttp} />
       <div className="sf">
         <label htmlFor="code">Pairing code</label>
         <input id="code" className="sinp code" value={code} placeholder="ABCD-EFGH-JKLM" autoComplete="off" spellCheck={false}
@@ -137,6 +147,78 @@ function Connect({ notice, onConnected, fixed }: { notice: string; onConnected: 
         </div>
       </details>
     </>
+  );
+}
+
+const GUIDE = "https://github.com/dukegoose/elestash/blob/main/docs/REMOTE_ACCESS.md";
+
+function HeaderFields({ rows, setRows, isHttp }: { rows: Header[]; setRows: (r: Header[]) => void; isHttp: boolean }) {
+  const set = (i: number, k: keyof Header, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  return (
+    <details className="alt">
+      <summary>Remote access headers (optional)</summary>
+      <div className="body">
+        {isHttp ? <div className="banner warn">{HTTPS_ONLY} Use an https:// address to add headers.</div> : (
+          <>
+            <span className="hint">Sent only to your Elestash server over HTTPS. <a href={GUIDE} target="_blank" rel="noreferrer">Remote access guide</a></span>
+            {rows.map((r, i) => (
+              <div className="sf" key={i}>
+                <input className="sinp" aria-label={`Header ${i + 1} name`} value={r.name} placeholder="Header name" autoComplete="off" spellCheck={false} onChange={(e) => set(i, "name", e.target.value)} />
+                <input className="sinp" type="password" aria-label={`Header ${i + 1} value`} value={r.value} placeholder="Value" autoComplete="off" spellCheck={false} onChange={(e) => set(i, "value", e.target.value)} />
+                <button type="button" className="btn" onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+              </div>
+            ))}
+            <div className="acts">
+              <button type="button" className="btn" onClick={() => setRows(CLOUDFLARE_PRESET.map((h) => ({ ...h })))}>Cloudflare Access</button>
+              <button type="button" className="btn" disabled={rows.length >= MAX_HEADERS} onClick={() => setRows([...rows, { name: "", value: "" }])}>Add header</button>
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function RemoteHeaders({ conn }: { conn: Connection }) {
+  const [names, setNames] = useState<string[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<Header[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const https = conn.serverUrl.startsWith("https:");
+  const load = () => void getHeaderRecord().then((r) => setNames(r && r.origin === new URL(conn.serverUrl).origin ? r.headers.map((h) => h.name) : []));
+  useEffect(load, [conn.serverUrl]);
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      await replaceHeaders(conn.serverUrl, rows.filter((r) => r.name || r.value), (rec) => verifyConnection(conn.serverUrl, conn.token, rec));
+      await sendMessage({ type: "reconnected" }).catch(() => {}); // retry queued captures with the new headers
+      setEditing(false); setRows([]); load();
+    } catch (e) {
+      setError(describeError(e)); // the previous headers are still in place
+    } finally { setBusy(false); }
+  };
+  if (!https) return null;
+  return (
+    <div className="sf">
+      <span className="lbl">Remote access headers</span>
+      {!editing && <span>{names.length ? names.join(", ") : "None"}</span>}
+      {editing ? (
+        <>
+          <HeaderFields rows={rows} setRows={setRows} isHttp={false} />
+          {error && <div className="ferr" role="alert">{error}</div>}
+          <div className="acts">
+            <button className="btn pri" disabled={busy} onClick={() => void save()}>{busy ? "Testing…" : "Test and save"}</button>
+            <button className="btn" onClick={() => { setEditing(false); setError(""); }}>Cancel</button>
+          </div>
+        </>
+      ) : (
+        <div className="acts">
+          <button className="btn" onClick={() => { setRows(names.length ? [] : CLOUDFLARE_PRESET.map((h) => ({ ...h }))); setEditing(true); }}>{names.length ? "Replace" : "Add remote access headers"}</button>
+          {names.length > 0 && <button className="btn dgr" onClick={() => void clearHeaderRecord().then(load)}>Remove</button>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -163,6 +245,7 @@ function Connected({ conn, prefs, savePrefs, onDisconnect, onReconnect }: { conn
         <div><span>Token expires</span><span>{conn.expiresAt ? new Date(conn.expiresAt).toLocaleDateString() : "Never"}</span></div>
       </div>
 
+      <RemoteHeaders conn={conn} />
       <div className="sf">
         <span className="lbl" id="theme-l">Theme</span>
         <div className="seg" role="radiogroup" aria-labelledby="theme-l">

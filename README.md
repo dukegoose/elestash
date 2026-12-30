@@ -11,7 +11,7 @@ Elestash is a self-hosted app that lets individuals, households and small teams 
 
 [![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.4.0-596852.svg)](#changelog)
 
-**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.10.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -61,7 +61,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
 - **Default tags**: add default tags to every capture, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
 - **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
-- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
+- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md). For access from outside your home network, see [remote access](docs/REMOTE_ACCESS.md): Tailscale, a reverse proxy, or Cloudflare Access, where the extension can send optional HTTPS-only remote access headers (such as a Cloudflare Access service token).
 
 ### Search and content processing
 - **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.

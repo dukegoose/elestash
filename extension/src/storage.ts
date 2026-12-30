@@ -1,3 +1,4 @@
+import { buildRecord, validateRecord, type Header, type HeaderRecord } from "./headers.ts";
 import { storageGet, storageSet, storageRemove } from "./browser.ts";
 
 export type Connection = {
@@ -56,4 +57,31 @@ export async function addRecent(s: RecentSave): Promise<void> {
 }
 
 /** Forget everything tied to the server (preferences stay). */
-export const clearConnectionData = () => storageRemove(["connection", "tags", "frequentTags", "recent", "queueMeta"]);
+export const clearConnectionData = () => storageRemove(["connection", "remoteHeaders", "tags", "frequentTags", "recent", "queueMeta"]);
+
+// Remote-access headers: one record bound to one HTTPS origin, in storage.local only (never sync, queue records, or logs).
+export async function getHeaderRecord(): Promise<HeaderRecord | null> {
+  return ((await storageGet(["remoteHeaders"])).remoteHeaders as HeaderRecord | undefined) ?? null;
+}
+export async function saveHeaderRecord(r: HeaderRecord): Promise<void> {
+  const bad = validateRecord(r);
+  if (bad) throw new Error(bad);
+  await storageSet({ remoteHeaders: r });
+}
+export const clearHeaderRecord = () => storageRemove(["remoteHeaders"]);
+
+/** Save a successful connection. Headers always belong to this server: a new server never inherits the old ones. */
+export async function commitConnection(c: Connection, headers: HeaderRecord | null): Promise<void> {
+  if (headers) await saveHeaderRecord(headers);
+  else await clearHeaderRecord();
+  await setConnection(c);
+}
+
+/** Replace headers on an existing connection; `test` runs with the new record first, and any failure keeps the old headers. */
+export async function replaceHeaders(serverUrl: string, headers: Header[], test: (r: HeaderRecord | null) => Promise<unknown>): Promise<void> {
+  const b = buildRecord(serverUrl, headers);
+  if (!b.ok) throw new Error(b.error);
+  await test(b.record);
+  if (b.record) await saveHeaderRecord(b.record);
+  else await clearHeaderRecord();
+}

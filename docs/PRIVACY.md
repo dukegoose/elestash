@@ -31,6 +31,8 @@ No `tabs`, `cookies`, `history`, `webRequest`, `downloads`, clipboard, notificat
 ## Local storage and removal
 Stored on your device only: server address, token, username, preferences, cached tags, recent saves, and queued captures (in IndexedDB) until delivered or deleted. The token is kept in `storage.local` (never synced) and is not hardware-encrypted. **Disconnect** revokes the token and deletes all of this; uninstalling also removes it. Tokens can be revoked at any time in Elestash Settings → Browser extension.
 
+**Optional remote access headers** (for example a Cloudflare Access service token), if you configure them, are stored only in `storage.local` (not `storage.sync`) alongside the token, and are not in an encrypted keychain. They are allowed over HTTPS only and sent only to your configured Elestash server's exact origin; never to captured pages or other hosts, and never saved in queued captures or logs. Disconnecting deletes them. See [REMOTE_ACCESS.md](REMOTE_ACCESS.md).
+
 ## Store data disclosures
 - **Chrome Web Store:** website content (page text/selection, URLs), web history or browsing activity as saved URLs, authentication information (token), and personal content (your notes) — all sent only to the user's own server, only on user action.
 - **Firefox AMO** (`data_collection_permissions.required`): `authenticationInfo`, `browsingActivity`, `websiteContent`.

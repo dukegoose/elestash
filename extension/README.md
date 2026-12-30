@@ -2,6 +2,10 @@
 
 Manifest V3 extension (Chrome, Edge, Brave, Firefox) that stashes pages, selections, links and images to your own Elestash server. User guide: [`docs/BROWSER_EXTENSION.md`](../docs/BROWSER_EXTENSION.md). Privacy policy: [`docs/PRIVACY.md`](../docs/PRIVACY.md).
 
+## Remote access headers
+
+For servers behind an access gateway, the setup page has an optional, collapsed **Remote access headers** section (disabled unless used). Up to 5 headers; a **Cloudflare Access** preset fills in `CF-Access-Client-Id` and `CF-Access-Client-Secret`. Headers are HTTPS-only, bound to the exact server origin (never sent to other hosts or captured pages), and stored in `storage.local` with the token. On a connected extension, **Replace** or **Remove** them without pairing again. See [`docs/REMOTE_ACCESS.md`](../docs/REMOTE_ACCESS.md).
+
 ## Development
 
 Requires Node 22+.

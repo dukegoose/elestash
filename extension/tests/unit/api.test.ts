@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, checkServerInfo, fetchTags, sendCapture, verifyConnection } from "../../src/api.ts";
+import { ApiError, checkServerInfo, fetchTags, pairWithCode, sendCapture, setHeaderLoader, verifyConnection } from "../../src/api.ts";
 
 const S = "https://stash.example.com";
 const json = (body: unknown, init: ResponseInit = {}) =>
@@ -7,6 +7,7 @@ const json = (body: unknown, init: ResponseInit = {}) =>
 const mock = (r: Response | Error) => vi.stubGlobal("fetch", vi.fn(async () => { if (r instanceof Error) throw r; return r; }));
 const kind = async (p: Promise<unknown>) => { try { await p; } catch (e) { return (e as ApiError).kind; } return "none"; };
 
+setHeaderLoader(async () => null);
 afterEach(() => vi.unstubAllGlobals());
 
 describe("request hygiene", () => {
@@ -65,5 +66,50 @@ describe("error classification", () => {
   it("accepts a limited token", async () => {
     mock(json({ username: "u", user_id: 1, scopes: ["capture:write", "tags:read"], expires_at: null, server_instance_id: "i", max_upload_mb: 100, link_previews: true }));
     await expect(verifyConnection(S, "t")).resolves.toMatchObject({ username: "u" });
+  });
+});
+
+describe("remote access headers", () => {
+  const rec = { origin: S, headers: [{ name: "CF-Access-Client-Id", value: "id-1" }, { name: "CF-Access-Client-Secret", value: "SECRET-VALUE" }] };
+  const sent = (i = 0) => (fetch as any).mock.calls[i][1].headers as Record<string, string>;
+  const ok = () => vi.stubGlobal("fetch", vi.fn(async () => json({ product: "elestash", api_version: 1, features: [], tags: [], item_id: 1, token: "t", scopes: [], expires_at: null, username: "u", user_id: 1, server_instance_id: "i" })));
+  afterEach(() => setHeaderLoader(async () => null));
+
+  it("attaches stored headers on info, pair, connection, tags and capture, keeping hygiene", async () => {
+    setHeaderLoader(async () => rec); ok();
+    await checkServerInfo(S);
+    await pairWithCode(S, "CODE");
+    await verifyConnection(S, "t");
+    await fetchTags(S, "t");
+    await sendCapture(S, "t", "k", { type: "page", url: "https://a.com", title: "", note: "", tags: [], local_only: false });
+    for (let i = 0; i < 5; i++) {
+      expect(sent(i)).toMatchObject({ "CF-Access-Client-Id": "id-1", "CF-Access-Client-Secret": "SECRET-VALUE" });
+      expect((fetch as any).mock.calls[i][1]).toMatchObject({ credentials: "omit", redirect: "manual" });
+    }
+    expect(sent(4)["Idempotency-Key"]).toBe("k");
+  });
+  it("uses explicit unsaved headers instead of stored ones; null sends none", async () => {
+    setHeaderLoader(async () => ({ origin: S, headers: [{ name: "X-Old", value: "old" }] })); ok();
+    await checkServerInfo(S, rec);
+    await checkServerInfo(S, null);
+    expect(sent(0)["X-Old"]).toBeUndefined();
+    expect(sent(0)["CF-Access-Client-Id"]).toBe("id-1");
+    expect(sent(1)["CF-Access-Client-Id"]).toBeUndefined();
+  });
+  it.each(["https://other.example.com", "https://sub.stash.example.com", "https://stash.example.com:8443", "http://stash.example.com"])("never sends them to %s", async (other) => {
+    setHeaderLoader(async () => rec); ok();
+    await checkServerInfo(other);
+    expect(sent()["CF-Access-Client-Id"]).toBeUndefined();
+  });
+  it("refuses a record for plain http", async () => {
+    mock(json({}));
+    await expect(checkServerInfo("http://localhost:8080", { origin: "http://localhost:8080", headers: rec.headers })).rejects.toThrow(/https/i);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([new Response(null, { status: 302 }), new Response("<html>", { status: 200, headers: { "Content-Type": "text/html" } })])("gateway answer names headers, leaks no value", async (r) => {
+    setHeaderLoader(async () => rec); mock(r);
+    const e = await fetchTags(S, "t").catch((x) => x);
+    expect(e.message).toMatch(/remote access headers/);
+    expect(e.message).not.toContain("SECRET-VALUE");
   });
 });
