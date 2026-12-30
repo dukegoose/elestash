@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections import OrderedDict
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
@@ -298,7 +299,7 @@ class Repo:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA temp_store=MEMORY")
-        self._emb_cache: dict[int, tuple[list[int], np.ndarray]] = {}
+        self._emb_cache: OrderedDict[int, tuple[list[int], np.ndarray]] = OrderedDict()
         self._emb_lock = threading.Lock()
         self._migrate()
 
@@ -1062,25 +1063,32 @@ class Repo:
         with self._emb_lock:
             self._emb_cache.pop(uid, None)
 
-    def _emb_all(self, uid):
-        """(ids, matrix) of every embedded item of the user, cached until an embedding changes."""
+    def _emb_all(self, uid, dim=None):
+        """(ids, matrix) of the user's embedded items, cached (LRU of 16 users). Mixed dimensions (embed model
+        changed) are filtered to `dim`, else to the newest item's dimension, so np.stack never fails."""
         with self._emb_lock:
             hit = self._emb_cache.get(uid)
-        if hit:
-            return hit
+            if hit and (dim is None or not hit[0] or hit[1].shape[1] == dim):
+                self._emb_cache.move_to_end(uid)
+                return hit
         with self.lock:  # writers also take this lock, so a stale matrix can't be stored after an invalidation
             rows = self.q("SELECT id, embedding FROM items WHERE user_id=? AND embedding IS NOT NULL ORDER BY id", uid)
+            want = dim * 4 if dim else (len(rows[-1]["embedding"]) if rows else 0)
+            rows = [r for r in rows if len(r["embedding"]) == want and want]
             ids = [r["id"] for r in rows]
             mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 0), np.float32)
             with self._emb_lock:
                 self._emb_cache[uid] = (ids, mat)
+                self._emb_cache.move_to_end(uid)
+                while len(self._emb_cache) > 16:
+                    self._emb_cache.popitem(last=False)
         return ids, mat
 
-    def embedding_matrix(self, uid, f: dict):
+    def embedding_matrix(self, uid, f: dict, dim=None):
         """(ids, matrix) restricted to items matching filter `f`; embeddings come from the cache, ids from SQLite."""
         w, p = self._filter(uid, f)
         ok = {r["id"] for r in self.q(f"SELECT i.id FROM items i WHERE i.embedding IS NOT NULL AND {w}", *p)}
-        ids, mat = self._emb_all(uid)
+        ids, mat = self._emb_all(uid, dim)
         keep = [k for k, i in enumerate(ids) if i in ok]
         return [ids[k] for k in keep], mat[keep]
 
@@ -1090,10 +1098,27 @@ class Repo:
 
     # The next three take a bare item id: worker/internal use after the caller has established ownership.
     def set_embedding(self, iid, vec):
-        self.x("UPDATE items SET embedding=? WHERE id=?", np.asarray(vec, dtype=np.float32).tobytes(), iid)
+        v = np.asarray(vec, dtype=np.float32)
+        self.x("UPDATE items SET embedding=? WHERE id=?", v.tobytes(), iid)
         r = self.q1("SELECT user_id FROM items WHERE id=?", iid)
-        if r:
-            self._emb_drop(r["user_id"])
+        if not r:
+            return
+        uid = r["user_id"]
+        with self._emb_lock:
+            hit = self._emb_cache.get(uid)
+            if hit is None:
+                return
+            ids, mat = hit
+            if ids and mat.shape[1] != v.size:
+                self._emb_cache.pop(uid, None)  # dimension changed: reload lazily
+            elif iid in ids:
+                m = mat.copy()  # copy: readers may hold the old matrix
+                m[ids.index(iid)] = v
+                self._emb_cache[uid] = (ids, m)
+            elif not ids or iid > ids[-1]:
+                self._emb_cache[uid] = (ids + [iid], np.vstack([mat.reshape(-1, v.size), v]))
+            else:  # out-of-order id: keep ORDER BY id invariant by reloading
+                self._emb_cache.pop(uid, None)
 
     def embed_text(self, iid) -> str:
         r = self.q1("SELECT title, body, content, user_id FROM items WHERE id=?", iid)

@@ -75,3 +75,6 @@ export function cardText(it: T): string {
   if (has) return it.assets.length || it.url ? "" : it.content;
   return it.title.trim();
 }
+
+/** Only http(s) URLs may become an href; anything else (javascript:, data:) renders as plain text. */
+export const safeHref = (u?: string | null): string | null => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };

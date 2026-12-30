@@ -22,7 +22,7 @@ export type StashOutcome =
   | { status: "failed"; message: string; reconnect?: boolean } | { status: "queue_full"; message: string };
 export type DisconnectOutcome = { status: "guard"; waiting: number; failed: number } | { status: "done"; warning: string };
 
-export interface Store { all(): Promise<QueueItem[]>; put(i: QueueItem): Promise<void>; remove(id: string): Promise<void>; clear(): Promise<void> }
+export interface Store { all(): Promise<QueueItem[]>; put(i: QueueItem): Promise<void>; /** atomic read-modify-write; no-op if the row is gone */ update(id: string, f: (i: QueueItem) => QueueItem): Promise<void>; remove(id: string): Promise<void>; clear(): Promise<void> }
 export type Meta = { authPaused: boolean; verified: string };
 export type Deps = {
   store: Store; conn: () => Promise<Connection | null>;
@@ -59,11 +59,11 @@ export function createQueue(d: Deps) {
     }
     const attempts = item.attempts + 1;
     if (status && PERMANENT.has(status)) {
-      await d.store.put({ ...item, attempts, status: "failed", errorMessage: `${describeError(e)} (${status})` });
+      await d.store.update(item.id, (i) => ({ ...i, attempts, status: "failed", errorMessage: `${describeError(e)} (${status})` }));
       return false;
     }
     const wait = e instanceof ApiError && e.retryAfter ? retryAfterMs(e.retryAfter) : backoffMs(attempts);
-    await d.store.put({ ...item, attempts, nextAttemptAt: d.now() + wait, errorMessage: describeError(e) });
+    await d.store.update(item.id, (i) => ({ ...i, attempts, nextAttemptAt: d.now() + wait, errorMessage: describeError(e) }));
     return true;
   }
 
@@ -96,7 +96,15 @@ export function createQueue(d: Deps) {
   }
 
   /** One flush at a time; callers arriving mid-flush share it. `force` ignores backoff (Retry now). */
-  const flush = (force = false) => (inflight ??= run(force).finally(() => { inflight = null; }));
+  let forced: Promise<Map<string, CaptureResult>> | null = null, unforced = false;
+  const flush = (force = false): Promise<Map<string, CaptureResult>> => {
+    if (inflight && force && unforced) { // an unforced run is active: chain one forced follow-up instead of dropping `force`
+      return (forced ??= inflight.catch(() => {}).then(() => { forced = null; return flush(true); }));
+    }
+    if (inflight) return inflight;
+    unforced = !force;
+    return (inflight = run(force).finally(() => { inflight = null; unforced = false; }));
+  };
   /** Flush then refresh the badge. Used by every background trigger. */
   const sync = async (force = false) => { await flush(force); await syncBadge(); };
 
@@ -149,7 +157,9 @@ export function memoryStore(): Store {
   const m = new Map<string, QueueItem>();
   return {
     all: async () => [...m.values()].map((i) => structuredClone(i)),
-    put: async (i) => void m.set(i.id, structuredClone(i)), remove: async (id) => void m.delete(id), clear: async () => m.clear(),
+    put: async (i) => void m.set(i.id, structuredClone(i)),
+    update: async (id, f) => { const c = m.get(id); if (c) m.set(id, structuredClone(f(c))); },
+    remove: async (id) => void m.delete(id), clear: async () => m.clear(),
   };
 }
 
@@ -169,6 +179,11 @@ export function idbStore(): Store {
   return {
     all: () => run("readonly", (s) => s.getAll() as IDBRequest<QueueItem[]>),
     put: async (i) => void (await run("readwrite", (s) => s.put(i))),
+    update: async (id, f) => {
+      const t = (await open()).transaction("captures", "readwrite"), s = t.objectStore("captures"), g = s.get(id);
+      g.onsuccess = () => { if (g.result) s.put(f(g.result as QueueItem)); };
+      await new Promise<void>((res, rej) => { t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error); });
+    },
     remove: async (id) => void (await run("readwrite", (s) => s.delete(id))),
     clear: async () => void (await run("readwrite", (s) => s.clear())),
   };
@@ -179,7 +194,7 @@ let current: Store = idbStore();
 export const useStore = (s: Store) => { current = s; };
 
 export const queue = createQueue({
-  store: { all: () => current.all(), put: (i) => current.put(i), remove: (id) => current.remove(id), clear: () => current.clear() },
+  store: { all: () => current.all(), put: (i) => current.put(i), update: (id, f) => current.update(id, f), remove: (id) => current.remove(id), clear: () => current.clear() },
   conn: getConnection,
   send: (c, key, p) => sendCapture(c.serverUrl, c.token, key, p),
   info: checkServerInfo,

@@ -146,13 +146,14 @@ export function Lightbox({ item, start = 0, onClose }: { item: Item; start?: num
   const [i, setI] = useState(Math.min(start, list.length - 1));
   const go = (d: number) => setI((x) => (x + d + list.length) % list.length);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
+    window.addEventListener("keydown", k, true); // capture: Escape closes only the Lightbox, not a Drawer under it
+    return () => window.removeEventListener("keydown", k, true);
   }, [onClose, list.length]);
   const a = list[i];
+  if (!list.length || !a) return null;
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4" onClick={(e) => { e.stopPropagation(); onClose(); }} role="dialog" aria-label="Media viewer">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4" onClick={(e) => { e.stopPropagation(); onClose(); }} role="dialog" aria-modal="true" aria-label="Media viewer">
       <button className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white" aria-label="Close" onClick={onClose}><X /></button>
       {list.length > 1 && <>
         <button className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white" aria-label="Previous photo" onClick={(e) => { e.stopPropagation(); go(-1); }}><ChevronLeft /></button>

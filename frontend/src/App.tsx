@@ -1,20 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, CloudOff, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X, ArrowUp } from "lucide-react";
 import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
-import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
+import { FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
 import { ItemCard } from "./Card";
 import { shortLabel } from "./titles";
 import { Composer, type ComposerHandle } from "./Composer";
-import { Drawer } from "./Drawer";
 import { Notices } from "./Notices";
 import { BulkBar } from "./Bulk";
 import { Logo, ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
-import { HelpView, PrintButton, Tour } from "./Extras";
+import { PrintButton } from "./Extras";
 import { fetchAll } from "./fetchAll";
 import { openChangelog, pending, pollUpdate, updateLabel, updateLines, type UpdateInfo } from "./updateNotice";
-import { AskView, RemindersView, SettingsView } from "./Views";
+const RemindersView = lazy(() => import("./Views").then((m) => ({ default: m.RemindersView })));
+const BoardView = lazy(() => import("./Layouts").then((m) => ({ default: m.BoardView })));
+const CalendarView = lazy(() => import("./Layouts").then((m) => ({ default: m.CalendarView })));
+const Drawer = lazy(() => import("./Drawer").then((m) => ({ default: m.Drawer })));
+const HelpView = lazy(() => import("./Extras").then((m) => ({ default: m.HelpView })));
+const Tour = lazy(() => import("./Extras").then((m) => ({ default: m.Tour })));
+const AskView = lazy(() => import("./Views").then((m) => ({ default: m.AskView })));
+const SettingsView = lazy(() => import("./Views").then((m) => ({ default: m.SettingsView })));
 import { clearAccount, loadAccount, onPing, rememberAccount, signOutGen, unreachable, type Acct } from "./offlineQueue";
 import { guardSignOut, useQueue } from "./offlineSync";
 import { clearAppData, clearShared, consumeShared, consumeShortcut, disconnectPush, peekShared } from "./pwa";
@@ -160,6 +166,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
 
   useEffect(() => { const t = setTimeout(() => setDq(q), 200); return () => clearTimeout(t); }, [q]);
 
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
   const loadTags = useCallback(() => { api.tags().then(setTags).catch(() => {}); api.pages().then(setPages).catch(() => {}); }, []);
   const loadRem = useCallback(() => { api.reminders("upcoming").then((r) => setRemCount(r.length)).catch(() => {}); }, []);
   const badRange = !!start && !!end && end < start;
@@ -199,8 +206,21 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   useEffect(() => { setLoading(true); setItems([]); count.current = 0; load(); }, [load]);
   useEffect(() => { if (wq.items.length < waited.current) load(); waited.current = wq.items.length; }, [wq.items.length]); // queued captures just arrived on the server
   // Poll while the worker is still transcribing / fetching.
-  const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");
-  useEffect(() => { if (!busy) return; const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [busy, load]);
+  const isBusy = (i: Item) => i.processing_status === "pending" || i.processing_status === "processing";
+  const busy = items.some(isBusy);
+  const itemsRef = useRef(items); itemsRef.current = items;
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(async () => { // refetch only the still-busy items, not the whole feed
+      if (document.hidden) return;
+      const ids = itemsRef.current.filter(isBusy).map((i) => i.id).slice(0, 20);
+      const rs = await Promise.allSettled(ids.map((id) => api.item(id)));
+      let done = false;
+      for (const r of rs) if (r.status === "fulfilled") { upd(r.value); if (!isBusy(r.value)) done = true; }
+      if (done) loadTags();
+    }, 4000);
+    return () => clearInterval(t);
+  }, [busy]);
 
   // Share target + shortcuts (read from the address bar at startup by pwa.ts, which also keeps them across sign-in)
   useEffect(() => {
@@ -309,7 +329,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
 
   return (
     <div className="flex h-full">
-      {tour && <Tour onClose={closeTour} />}
+      {tour && <Suspense fallback={null}><Tour onClose={closeTour} /></Suspense>}
       {/* Sidebar (desktop) */}
       <aside className="frost relative hidden w-60 shrink-0 flex-col border-r border-line lg:flex">
         <div className="flex items-center gap-2 px-5 pb-3 pt-5">
@@ -404,9 +424,9 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
             {isFeed && desktop && <Composer ref={composer} onCaptured={captured} />}
             {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
             {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
-            {view === "ask" && <AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} />}
-            {view === "settings" && <SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} onSignedOut={onSignedOut} />}
-            {view === "help" && <HelpView onTour={() => setTour(true)} />}
+            {view === "ask" && <Suspense fallback={null}><AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} /></Suspense>}
+            {view === "settings" && <Suspense fallback={null}><SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} onSignedOut={onSignedOut} /></Suspense>}
+            {view === "help" && <Suspense fallback={null}><HelpView onTour={() => setTour(true)} /></Suspense>}
             {isFeed && (
               <>
                 {linked && (
@@ -431,13 +451,13 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
                 )}
                 {(() => {
                   const card = (it: Item, ordered = false) => (
-                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} roomy={layout === "list"} selecting={selecting} selected={picked.includes(it.id)}
+                    <ItemCard key={it.id} item={it} q={dq} compact={density === "compact" || layout === "board"} roomy={layout === "list"} selecting={selecting} selected={pickedSet.has(it.id)}
                       onOpen={() => (selecting ? setPicked((p) => (p.includes(it.id) ? p.filter((x) => x !== it.id) : p.length < 200 ? [...p, it.id] : p)) : setOpen(it.id))} onChange={upd}
                       onMove={ordered && canOrder ? (d) => step(it, d) : undefined} onDropItem={ordered && canOrder ? (d) => reorder(d, it.id) : undefined}
                       hiddenTags={hiddenSet} onGone={() => gone(it.id)} onRestored={() => { load(); loadTags(); }} onTag={(n) => { setView("all"); pick(n); }} onLinked={() => showLinked(it)} />
                   );
-                  if (layout === "board") return <BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} />;
-                  if (layout === "calendar") return <CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} />;
+                  if (layout === "board") return <Suspense fallback={null}><BoardView items={shown} tags={sel} render={(it) => card(it)} onMove={boardMove} /></Suspense>;
+                  if (layout === "calendar") return <Suspense fallback={null}><CalendarView items={shown} render={(it) => card(it)} onOpen={setOpen} /></Suspense>;
                   if (layout === "flex") return <FlexView items={shown} render={(it) => card(it, true)} />;
                   return shown.map((it) => card(it, true));
                 })()}
@@ -479,7 +499,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
         </div>
       )}
       {selecting && isFeed && <BulkBar ids={picked} pages={pages} onExit={exitSelect} onDone={() => { setPicked((p) => p); load(); }} />}
-      {open !== null && <Drawer id={open} pages={pages} onOpen={setOpen} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} />}
+      {open !== null && <Suspense fallback={null}><Drawer id={open} pages={pages} onOpen={setOpen} onClose={() => setOpen(null)} onChange={() => { load(); loadRem(); }} /></Suspense>}
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-accent/15 backdrop-blur-sm" style={{ animation: "fade .15s" }}>
           <div className="card flex items-center gap-3 px-8 py-6 text-lg font-medium"><Upload />Drop to stash in Elestash</div>

@@ -15,6 +15,10 @@ class Ask(BaseModel):
 
 @router.post("/ask")
 def ask(body: Ask, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    key = f"ai:{p.user_id}"
+    if state.ai_limiter.blocked(key):
+        raise HTTPException(429, "too many AI requests; try again later")
+    state.ai_limiter.fail(key)  # counts every call
     cfg = connector_config(state, "ai")
     if not cfg["enabled"]:
         raise HTTPException(400, "AI is disabled. Enable it in Settings first.")

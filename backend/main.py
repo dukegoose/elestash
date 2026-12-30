@@ -5,7 +5,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers, MutableHeaders
 
 from . import __version__, media, security
 from .config import Settings
@@ -13,6 +14,7 @@ from .connectors.imap_intake import ImapConnector
 from .connectors.slack_bot import SlackConnector
 from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
+from .deps import is_https
 from .media import Transcriber
 from .reminders import scheduler_loop
 from .routes import ai, auth, export, extension, health, items, push, reminders, settings, tags, updates, users
@@ -28,18 +30,63 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "media-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
 
 
-class SecurityHeaders(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        r = await call_next(request)
-        r.headers.setdefault("X-Content-Type-Options", "nosniff")
-        r.headers.setdefault("X-Frame-Options", "DENY")
-        r.headers.setdefault("Referrer-Policy", "same-origin")
-        r.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self), payment=(), usb=()")
-        if request.url.path not in ("/api/docs", "/api/openapi.json"):
-            r.headers.setdefault("Content-Security-Policy", CSP)
-        if request.url.path.startswith("/api/"):  # per-user data must never sit in a shared browser/proxy cache
-            r.headers["Cache-Control"] = "private, no-store"
-        return r
+class _TooLarge(BaseException):  # BaseException so routes that catch Exception while parsing cannot swallow it
+    pass
+
+
+class SecurityHeaders:
+    """Pure-ASGI: security headers, plus a hard request-body cap that also covers chunked uploads."""
+
+    def __init__(self, app, cfg):
+        self.app, self.cfg = app, cfg
+        self.limit = (cfg.max_upload_mb + 5) * 1024 * 1024
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path, started = scope["path"], False
+        hsts = self.cfg.cookie_secure or is_https(scope, self.cfg)
+
+        async def send_h(msg):
+            nonlocal started
+            if msg["type"] == "http.response.start":
+                started = True
+                h = MutableHeaders(scope=msg)
+                h.setdefault("X-Content-Type-Options", "nosniff")
+                h.setdefault("X-Frame-Options", "DENY")
+                h.setdefault("Referrer-Policy", "same-origin")
+                h.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self), payment=(), usb=()")
+                if path not in ("/api/docs", "/api/openapi.json"):
+                    h.setdefault("Content-Security-Policy", CSP)
+                if path.startswith("/api/"):  # per-user data must never sit in a shared browser/proxy cache
+                    h["Cache-Control"] = "private, no-store"
+                if hsts:
+                    h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            await send(msg)
+
+        seen = 0
+
+        async def recv():
+            nonlocal seen
+            m = await receive()
+            if m["type"] == "http.request":
+                seen += len(m.get("body", b""))
+                if seen > self.limit:
+                    raise _TooLarge
+            return m
+
+        try:
+            clen = int(Headers(scope=scope).get("content-length") or 0)
+        except ValueError:
+            clen = 0  # the route reports malformed lengths
+        try:
+            if clen > self.limit:
+                raise _TooLarge
+            await self.app(scope, recv, send_h)
+        except _TooLarge:
+            if started:
+                raise
+            await JSONResponse({"detail": "request body too large"}, status_code=413)(scope, receive, send_h)
 
 
 def create_app(settings_: Settings | None = None, embedder=None, transcriber=None) -> FastAPI:
@@ -92,7 +139,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
     app = FastAPI(title="Elestash", version=__version__, lifespan=lifespan, docs_url=docs and "/api/docs", openapi_url=docs and "/api/openapi.json",
                   redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
-    app.add_middleware(SecurityHeaders)
+    app.add_middleware(SecurityHeaders, cfg=cfg)
     for m in (health, auth, export, extension, users, items, tags, reminders, settings, ai, push, updates):
         app.include_router(m.router)
 

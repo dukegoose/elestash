@@ -1,7 +1,7 @@
 // Sends queued captures. Only the signed-in user's captures on this server are ever touched.
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api";
-import { getOne, listFor, onPing, put, remove, removeAllFor, unreachable, withLock, type Acct, type Queued } from "./offlineQueue";
+import { getOne, listFor, onPing, remove, removeAllFor, unreachable, update, withLock, type Acct, type Queued } from "./offlineQueue";
 import { named } from "./util";
 
 const DAY = 86400000, STALE = 90 * DAY; // the server keeps idempotency keys for 90 days
@@ -22,7 +22,7 @@ export function toForm(c: { body: string; localOnly: boolean; checklist: boolean
   return fd;
 }
 
-const notSent = (c: Queued, reason: NonNullable<Queued["reason"]>, error: string) => put({ ...c, status: "not_sent", reason, error });
+const notSent = (c: Queued, reason: NonNullable<Queued["reason"]>, error: string) => update(c.id, { status: "not_sent", reason, error });
 
 /** One pass. `force` ignores backoff (Retry now). Returns "paused" on 401 and "offline" when the server is unreachable. */
 export async function syncQueue(a: Acct, force = false): Promise<"done" | "paused" | "offline" | "unsupported"> {
@@ -39,8 +39,8 @@ export async function syncQueue(a: Acct, force = false): Promise<"done" | "pause
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return "paused" as const;
         if (e instanceof ApiError && e.status === 409) { await notSent(c, /different Elestash/.test(e.message) ? "mismatch" : "rejected", e.message); continue; }
-        if (e instanceof ApiError && e.status !== 429 && e.status < 500) { await notSent(c, "rejected", e.message || "The server did not accept this capture."); continue; }
-        await put({ ...c, attempts: c.attempts + 1, nextAttemptAt: Date.now() + backoff(c.attempts) });
+        if (e instanceof ApiError && ![408, 425, 429].includes(e.status) && e.status < 500) { await notSent(c, "rejected", e.message || "The server did not accept this capture."); continue; }
+        await update(c.id, (x) => ({ attempts: x.attempts + 1, nextAttemptAt: Date.now() + backoff(x.attempts) }));
         if (unreachable(e)) return "offline" as const; // no point trying the rest
       }
     }

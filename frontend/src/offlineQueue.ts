@@ -45,9 +45,22 @@ const sizeOf = (c: Queued) => c.body.length * 2 + c.photos.reduce((n, p) => n + 
 const mine = (a: Acct) => (c: Queued) => c.userId === a.id && c.serverInstanceId === a.server_instance_id;
 
 /** Another user's (or another server's) captures are never returned. */
-export const listFor = async (a: Acct) => (await all()).filter(mine(a)).sort((x, y) => x.capturedAt.localeCompare(y.capturedAt));
+export const listFor = async (a: Acct) => (await run<number>("readonly", (s) => s.count()) === 0 ? [] : (await all())).filter(mine(a)).sort((x, y) => x.capturedAt.localeCompare(y.capturedAt));
 export const getOne = (id: string) => run<Queued | undefined>("readonly", (s) => s.get(id));
 export const put = async (c: Queued) => { await run("readwrite", (s) => s.put(c)); notify("count"); };
+/** Atomic read-modify-write; a no-op if the row was deleted meanwhile, so a delete during a send is never undone. */
+export const update = async (id: string, patch: Partial<Queued> | ((c: Queued) => Partial<Queued>)) => {
+  const db = await open();
+  try {
+    await new Promise<void>((res, rej) => {
+      const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE), g = s.get(id);
+      g.onsuccess = () => { const c = g.result as Queued | undefined; if (c) s.put({ ...c, ...(typeof patch === "function" ? patch(c) : patch) }); };
+      t.oncomplete = () => res();
+      t.onerror = t.onabort = () => rej(t.error ?? new Error("IndexedDB write failed"));
+    });
+  } finally { db.close(); }
+  notify("count");
+};
 export const remove = async (id: string) => { await run("readwrite", (s) => s.delete(id)); notify("count"); };
 export const removeAllFor = async (a: Acct) => { for (const c of await listFor(a)) await run("readwrite", (s) => s.delete(c.id)); notify("count"); };
 

@@ -13,7 +13,7 @@ export function buildManifest(target: "chromium" | "firefox", e2eOrigin = proces
     name: "Save to Elestash",
     description: "Stash pages, selections, links and images to your own Elestash server.",
     version: pkg.version,
-    version_name: `${pkg.version}-dev`,
+    version_name: process.env.ELESTASH_EXT_DEV === "1" ? `${pkg.version}-dev` : pkg.version,
     icons: { 16: "icons/icon-16.png", 32: "icons/icon-32.png", 48: "icons/icon-48.png", 128: "icons/icon-128.png" },
     action: {
       default_title: "Save to Elestash",

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from .. import security, totp
 from ..db import now_iso
-from ..deps import Principal, check_origin, client_ip, get_state, principal, require, session_user
+from ..deps import Principal, check_origin, client_ip, get_state, is_https, principal, require, session_user
 from ..service import AppState
 from .export import verify_credentials
 from .users import NAME_RE
@@ -34,12 +34,12 @@ class TokenIn(BaseModel):
     scopes: list[str] = ["capture:write"]
 
 
-def _login(state: AppState, resp: Response, uid: int):
+def _login(state: AppState, resp: Response, uid: int, request: Request):
     tok = security.new_token("sess")
     exp = (datetime.now(UTC) + timedelta(seconds=security.SESSION_TTL)).isoformat(timespec="seconds")
     state.repo.create_session(security.hash_token(tok), uid, exp)
     resp.set_cookie(security.SESSION_COOKIE, tok, max_age=security.SESSION_TTL, httponly=True, samesite="lax",
-                    secure=state.settings.cookie_secure, path="/")
+                    secure=state.settings.cookie_secure or is_https(request, state.settings), path="/")
 
 
 @router.get("/setup-status")
@@ -54,6 +54,9 @@ def setup(body: SetupIn, request: Request, resp: Response, state: AppState = Dep
         raise HTTPException(422, "username may only contain letters, digits, . _ @ - (max 64)")
     if len(body.password) < 10:
         raise HTTPException(422, "password must be at least 10 characters")
+    if state.repo.user_count() > 0:
+        raise HTTPException(409, "setup already completed")
+    pw = security.hash_password(body.password)  # outside the DB lock; re-checked below
     with state.repo.lock:  # first-run only; atomic with the insert
         if state.repo.user_count() > 0:
             raise HTTPException(409, "setup already completed")
@@ -66,32 +69,32 @@ def setup(body: SetupIn, request: Request, resp: Response, state: AppState = Dep
         if not state.setup_code or not secrets.compare_digest(sent.encode(), state.setup_code.encode()):
             state.limiter.fail(key)
             raise HTTPException(403, "incorrect setup code; find it in the Elestash container log")
-        uid = state.repo.create_user(body.username.strip(), security.hash_password(body.password), admin=True)  # first account = administrator
+        uid = state.repo.create_user(body.username.strip(), pw, admin=True)  # first account = administrator
         state.setup_code = None  # one use; kept if create_user raised
-    _login(state, resp, uid)
+    _login(state, resp, uid, request)
     return {"id": uid, "username": body.username.strip()}
 
 
 @router.post("/login")
 def login(body: Creds, request: Request, resp: Response, state: AppState = Depends(get_state)):
     check_origin(request)
-    ip = client_ip(request, state.settings)
+    ip = security.rate_limit_ip(client_ip(request, state.settings))
     keys = [f"ip:{ip}", f"user:{body.username.strip().lower()}"]
     if any(state.limiter.blocked(k) for k in keys):
         raise HTTPException(429, "too many failed attempts; try again later")
+    for k in keys:  # count first so parallel requests cannot race past the limit
+        state.limiter.fail(k)
     u = state.repo.get_user_by_name(body.username.strip())
     ok = security.verify_password(u["password_hash"] if u else _DUMMY, body.password)
     if not (u and ok) or u["disabled"]:  # same answer for disabled accounts: no account probing
-        for k in keys:
-            state.limiter.fail(k)
         raise HTTPException(401, "invalid credentials")
-    for k in keys:
-        state.limiter.reset(k)
+    state.limiter.reset(keys[1])
+    state.limiter.refund(keys[0])  # only our own attempt: a full reset would let valid logins erase a stuffing attacker's count
     if state.repo.get_user(u["id"])["totp_enabled"]:  # no session until the second factor is proven
         tok = secrets.token_urlsafe(32)
         state.repo.create_challenge(security.hash_token(tok), u["id"], totp.expires(timedelta(minutes=5)))
         return {"totp_required": True, "challenge": tok}
-    _login(state, resp, u["id"])
+    _login(state, resp, u["id"], request)
     return {"id": u["id"], "username": u["username"]}
 
 
@@ -127,7 +130,7 @@ def login_totp(body: ChallengeIn, request: Request, resp: Response, state: AppSt
     if not r.delete_challenge(h):  # single use, even under parallel requests
         raise HTTPException(401, "this sign-in expired; enter your password again")
     state.limiter.reset(keys[1])
-    _login(state, resp, u["id"])
+    _login(state, resp, u["id"], request)
     return {"id": u["id"], "username": u["username"]}
 
 
@@ -197,7 +200,7 @@ def change_password(body: PasswordChange, request: Request, resp: Response, p: P
         raise HTTPException(422, "password must be at least 10 characters")
     state.limiter.reset(key)
     state.repo.set_password(p.user_id, security.hash_password(body.new_password))  # ends every session, including this one
-    _login(state, resp, p.user_id)
+    _login(state, resp, p.user_id, request)
     return {"ok": True}
 
 

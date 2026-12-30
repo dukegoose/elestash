@@ -100,7 +100,10 @@ def _fingerprint(args: dict) -> str:
     h = hashlib.sha256(json.dumps({k: v for k, v in args.items() if k != "files"}, sort_keys=True, default=str).encode())
     for name, ct, fo in args["files"]:
         fo.seek(0)
-        h.update(json.dumps([name, ct]).encode() + hashlib.sha256(fo.read()).digest())
+        fh = hashlib.sha256()
+        while chunk := fo.read(1024 * 1024):
+            fh.update(chunk)
+        h.update(json.dumps([name, ct]).encode() + fh.digest())
         fo.seek(0)
     return h.hexdigest()
 

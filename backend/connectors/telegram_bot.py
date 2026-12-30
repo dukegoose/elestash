@@ -105,8 +105,8 @@ class TelegramConnector(BaseChatConnector):
                 reply = f"Saved ✓ (#{item['id']})" if cfg["confirm"] else None
             except (ValueError, security.UploadError) as e:
                 reply = f"Couldn't save that: {e}"
-            except Exception:
-                log.exception("telegram capture failed")
+            except Exception as e:
+                log.warning("telegram capture failed: %s", type(e).__name__)  # httpx messages can contain the bot token URL
                 reply = "Couldn't save that (see server logs)."
         if reply:
             try:

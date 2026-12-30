@@ -24,7 +24,7 @@ def chat(cfg: dict, messages: list[dict]) -> str:
         raise AIError("AI is not enabled/configured")
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
     try:
-        r = httpx.post(cfg["base_url"].rstrip("/") + "/chat/completions", headers=headers, timeout=120,
+        r = httpx.post(cfg["base_url"].rstrip("/") + "/chat/completions", headers=headers, timeout=60,
                        json={"model": cfg["model"], "messages": messages, "temperature": 0.2})
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]

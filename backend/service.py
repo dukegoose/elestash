@@ -37,6 +37,7 @@ class AppState:
     transcriber: Transcriber
     fernet: Any
     limiter: security.RateLimiter = field(default_factory=security.RateLimiter)
+    ai_limiter: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(20, 300))  # AI asks per user
     pair_sender: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # wrong codes per chat account
     pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))  # wrong codes, all senders
     ext_pair_ip: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # failed extension exchanges per client IP
