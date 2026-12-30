@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.1-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.2-596852.svg)](#changelog)
 
-**Current version:** `0.6.1` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
+**Current version:** `0.6.2` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -192,7 +192,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.6.1", "extension_api_version": 1}
+{"status": "ok", "version": "0.6.2", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -262,7 +262,7 @@ Elestash can be installed and opened in its own window, and it keeps working as 
 - **Chrome and Edge:** press **Install Elestash**. The browser prompt opens only after you press the button.
 - **iPhone and iPad:** 1. Tap **Share** in the browser toolbar. 2. Choose **Add to Home Screen**. 3. If you see **Open as Web App**, turn it on, then tap **Add**. The Home Screen app may have separate storage from Safari and may ask you to sign in again.
 - **Shortcuts:** long-press (or right-click) the app icon for **Stash a note** and **Search**.
-- **Updates:** when a new version is ready, a notice under the header offers **Reload** or **Later**. Nothing reloads until you choose; if you have unsaved text, Reload warns first. Captures waiting to send stay on the device.
+- **Updates:** when a new version is ready, a notice under the header offers **Reload** or **Later**. Nothing reloads until you choose; if you have unsaved text, Reload warns first. **Reload** opens the new version even if another tab already updated. Captures waiting to send stay on the device.
 - **HTTPS required:** installing, reopening offline and lock-screen alerts need HTTPS (or `localhost`). Plain HTTP keeps working as a normal web app. Behind a reverse proxy, see [Remote access](docs/REMOTE_ACCESS.md#web-app-and-pwa-behind-a-proxy).
 - **Sharing text and links:** share from another app on a supported device to prefill a new capture. Shared text waits for you in the composer, even if you are offline or need to sign in first.
 - **Access gateways:** the install settings load with your sign-in, which lets installation work behind Cloudflare Access. If the gateway sign-in expires, a notice offers **Sign in again**.
@@ -608,6 +608,11 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.6.2 - 2026-12-30
+
+- **Stash count and storage in Settings:** **Settings → Your data** shows how many stashes you have, including archived items and excluding Trash, and about how much storage they use. Items in Trash are included in the storage total, and their share is shown separately. Each user sees only their own usage. See [Your data and account safety](#your-data-and-account-safety).
+- **Fix: update notice stuck after Reload:** **Reload** now always opens the new version, even when another tab already took the update. **Check for updates** reports a new version only when one is actually waiting. See [Install as an app](#install-as-an-app).
 
 ### 0.6.1 - 2026-12-29
 
