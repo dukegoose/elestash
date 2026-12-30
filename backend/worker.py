@@ -70,7 +70,10 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
     return status
 
 
-def process_asset(state, asset_id: str) -> None:
+REFRESH_KEY = "ocr_refresh:dark_page"  # kv: {"todo": [asset ids], "finished": bool}
+
+
+def process_asset(state, asset_id: str, refresh: bool = False) -> None:
     """OCR / PDF preview for one asset. Adds only OCR text and the preview: no refetching, no transcription, no title/tag/body
     changes, and updated_at is left alone. Never raises. Final statuses (done/failed/skipped) are never redone."""
     repo, cfg = state.repo, state.settings
@@ -80,6 +83,15 @@ def process_asset(state, asset_id: str) -> None:
             return
         path = cfg.upload_dir / job["stored_name"]
         ext, proc = path.suffix.lstrip(".").lower(), repo.asset_proc(asset_id)
+        if refresh:  # one-time redo of finished OCR for dark-background photos; old text stays unless the new pass gives text
+            if ext in media.OCR_EXTS and state.ocr_ready and cfg.ocr and cfg.ocr_backfill and proc.get("ocr_status") == "done" \
+                    and repo.prefs(job["user_id"]).get("ocr_enabled", True):
+                res = media.ocr_image(path, cfg.ocr_langs, refresh=True)
+                if res.status == "done" and res.text:
+                    before = repo.ocr_block(job["item_id"])
+                    if repo.set_proc(asset_id, ocr_text=res.text):
+                        _swap_ocr_text(state, job["item_id"], before)
+            return
         if ext in media.OCR_EXTS and state.ocr_ready and cfg.ocr and repo.prefs(job["user_id"]).get("ocr_enabled", True) \
                 and proc.get("ocr_status") not in ("done", "failed", "skipped"):
             res = media.ocr_image(path, cfg.ocr_langs)
@@ -162,6 +174,8 @@ class Worker:
         self.done_count = 0
 
     async def start(self):
+        if self.state.settings.ocr_backfill:
+            await self._refresh_snapshot()  # before the media worker exists, so backfill results never count as "already done"
         self.loop, self.fast, self.slow = asyncio.get_running_loop(), asyncio.Queue(), asyncio.Queue()
         self.media_q = asyncio.PriorityQueue()
         self.tasks = [asyncio.create_task(self._run(self.fast)), asyncio.create_task(self._run(self.slow)), asyncio.create_task(self._run_media())]
@@ -169,6 +183,7 @@ class Worker:
             await self._enqueue(i, False)
         if self.state.settings.ocr_backfill:
             await self._backfill(None)
+            await self._refresh_start()
 
     async def stop(self):
         for t in self.tasks:
@@ -196,12 +211,43 @@ class Worker:
                 log.exception("worker job failed")
 
     # ---- image text + PDF previews: one job at a time, on their own queue ----
-    def _put_assets(self, ids, prio: int):
+    def _put_assets(self, ids, prio: int, refresh: bool = False):
         for aid in ids:
-            if aid not in self.media_pending:
-                self.media_pending.add(aid)
+            key = f"{aid}:refresh" if refresh else aid  # a refresh job never collides with a normal job for the same asset
+            if key not in self.media_pending:
+                self.media_pending.add(key)
                 self.seq += 1
-                self.media_q.put_nowait((prio, self.seq, aid))
+                self.media_q.put_nowait((prio, self.seq, aid, refresh))
+
+    async def _refresh_snapshot(self):
+        """Once: record which assets already have finished OCR (kv, so a restart resumes the same list)."""
+        repo = self.state.repo
+        if not (self.state.ocr_ready and self.state.settings.ocr):
+            return  # try again on a later start
+        if await asyncio.to_thread(repo.kv_get, REFRESH_KEY) is None:
+            await asyncio.to_thread(repo.kv_set, REFRESH_KEY, {"todo": await asyncio.to_thread(repo.assets_ocr_done), "finished": False})
+
+    async def _refresh_start(self):
+        """Queue the one-time refresh from the snapshot; progress (assets still to consider) lives in kv."""
+        repo = self.state.repo
+        if not (self.state.ocr_ready and self.state.settings.ocr):
+            return  # try again on a later start
+        st = await asyncio.to_thread(repo.kv_get, REFRESH_KEY)
+        if st is None:
+            return  # no snapshot before backfill: never take one late
+        if st.get("finished"):
+            return
+        if not st["todo"]:
+            await asyncio.to_thread(repo.kv_set, REFRESH_KEY, {"todo": [], "finished": True})
+            return
+        log.info("OCR dark-background refresh: %d assets queued", len(st["todo"]))
+        self._put_assets(st["todo"], 1, True)
+
+    def _refresh_mark(self, aid: str):
+        repo = self.state.repo
+        st = repo.kv_get(REFRESH_KEY) or {"todo": []}
+        todo = [a for a in st["todo"] if a != aid]
+        repo.kv_set(REFRESH_KEY, {"todo": todo, "finished": not todo})
 
     def submit_asset(self, asset_id: str):
         """Thread-safe; new uploads and restores go ahead of backfill."""
@@ -221,12 +267,14 @@ class Worker:
 
     async def _run_media(self):
         while True:
-            prio, _, aid = await self.media_q.get()
+            prio, _, aid, refresh = await self.media_q.get()
             try:
-                await asyncio.to_thread(process_asset, self.state, aid)
+                await asyncio.to_thread(process_asset, self.state, aid, refresh)
+                if refresh:
+                    await asyncio.to_thread(self._refresh_mark, aid)
             except Exception:
                 log.exception("media job failed")
-            self.media_pending.discard(aid)
+            self.media_pending.discard(f"{aid}:refresh" if refresh else aid)
             self.done_count += 1
             if prio and (self.done_count % 25 == 0 or self.media_q.empty()):
                 log.info("OCR/preview backfill: %d processed, %d waiting", self.done_count, self.media_q.qsize())

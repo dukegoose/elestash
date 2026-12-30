@@ -424,7 +424,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_OCR` | `true` | Recognize text in images (Tesseract, runs on your server). `false` turns it off for everyone. Each user can also opt out in Settings. |
 | `ELESTASH_PDF_PREVIEWS` | `true` | Render a first-page preview of PDFs for cards. `false` turns it off. |
 | `ELESTASH_OCR_LANGS` | `eng` | Tesseract language codes, for example `eng+deu`. Only English data is bundled; other languages need their Tesseract language data installed. Unavailable languages are reported at startup. |
-| `ELESTASH_OCR_BACKFILL` | `true` | After an upgrade, recognize text and render previews for existing images and PDFs, newest first, one at a time. `false` processes only new uploads. |
+| `ELESTASH_OCR_BACKFILL` | `true` | After an upgrade, recognize text and render previews for existing images and PDFs, newest first, one at a time. `false` processes only new uploads and skips the one-time re-read of dark-background photos. |
 | `ELESTASH_COOKIE_SECURE` | `false` | Always mark session cookies `Secure` and send HSTS. HTTPS requests (or `X-Forwarded-Proto: https` from a trusted proxy) enable both automatically. |
 | `ELESTASH_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges of your reverse proxy. Empty ignores forwarded headers completely. An invalid value stops startup. |
 | `ELESTASH_CLIENT_IP_HEADER` | `x-forwarded-for` | Header that carries the real client address: `x-forwarded-for` (read from the right, skipping trusted proxies) or `cf-connecting-ip`. Read only for requests from a trusted proxy. |
