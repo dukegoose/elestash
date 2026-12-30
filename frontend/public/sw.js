@@ -76,7 +76,7 @@ self.addEventListener("fetch", (e) => {
         const r = await fetch(req);
         if (![502, 503, 504].includes(r.status)) {
           // After a sign-out cleared the shell (possibly offline), the next online visit to the real Elestash page rebuilds the public shell.
-          if (clean(r) && typeOk("/", r) && !(await fromShell("/")) && MARK.test(await r.clone().text())) await precache().catch(() => {});
+          if (clean(r) && typeOk("/", r) && !(await fromShell("/")) && MARK.test(await r.clone().text())) e.waitUntil(precache().catch(() => {})); // not awaited: the page responds now
           return r; // redirects, login pages and other HTML pass through untouched and uncached
         }
         return (await fromShell("/")) || r;
@@ -87,7 +87,7 @@ self.addEventListener("fetch", (e) => {
       const hit = await fromShell(p);
       if (hit) return hit;
       const r = await fetch(req);
-      if (clean(r) && typeOk(p, r)) { (await caches.open(CACHE)).put(p, r.clone()); return r; }
+      if (clean(r) && typeOk(p, r)) { const c = r.clone(); e.waitUntil(caches.open(CACHE).then((k) => k.put(p, c)).catch(() => {})); return r; }
       return r.ok && !typeOk(p, r) ? new Response("Not found", { status: 404 }) : r; // HTML is never an asset
     })());
   } else if (STATIC.test(p)) {
