@@ -4,6 +4,8 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Fixed**: the composer's "Expires" button now has a rounded pill highlight that fully contains its label on hover, focus, and while the picker is open (desktop and mobile).
+
 ## 0.4.0 - 2026-12-29
 
 ### Image text search and PDF previews

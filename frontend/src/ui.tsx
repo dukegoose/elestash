@@ -132,7 +132,7 @@ export function ExpiryButton({ current, onPick, label }: { current?: string | nu
   return (
     <span ref={wrap} className="relative inline-block">
       {label ? <button className="btn" onClick={() => setOpen(!open)}><Hourglass size={15} />{label}</button>
-        : <button className="icon-btn inline-flex w-auto gap-1 px-2" aria-label="Set expiration" title="Expires" onClick={() => setOpen(!open)}><Hourglass size={18} /><span className="text-xs">Expires</span></button>}
+        : <button className="icon-btn icon-btn-label" aria-label="Set expiration" aria-expanded={open} title="Expires" onClick={() => setOpen(!open)}><Hourglass size={18} /><span className="text-xs">Expires</span></button>}
       {open && <div ref={pop} className="fixed z-40" style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: "hidden" }}>
         <ExpiryPicker current={current} onClose={() => setOpen(false)} onPick={(d) => { setOpen(false); onPick(d); }} />
       </div>}
