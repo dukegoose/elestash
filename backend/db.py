@@ -956,6 +956,14 @@ class Repo:
             "  OR lower(a.stored_name) GLOB '*.pdf' AND (p.preview_status IS NULL OR p.preview_status='pending')) "
             + ("AND i.user_id=? " if uid else "") + "ORDER BY i.created_at DESC, a.rowid DESC", *( [now] + ([uid] if uid else []) ))]
 
+    def assets_ocr_done(self) -> list[str]:
+        """Live JPEG/PNG/WebP assets whose OCR finished with text, newest first (candidates for the one-time dark-background refresh)."""
+        return [r["id"] for r in self.q(
+            "SELECT a.id FROM assets a JOIN items i ON i.id=a.item_id JOIN asset_processing p ON p.asset_id=a.id "
+            "WHERE i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>?) AND p.ocr_status='done' AND p.ocr_text<>'' "
+            "AND (lower(a.stored_name) GLOB '*.jp*g' OR lower(a.stored_name) GLOB '*.png' OR lower(a.stored_name) GLOB '*.webp') "
+            "ORDER BY i.created_at DESC, a.rowid DESC", now_iso())]
+
     def get_item(self, uid, iid, full=True):
         r = self.q1(f"SELECT {_FULL} FROM items i WHERE i.id=? AND i.user_id=?", iid, uid)
         return self._hydrate([r], full)[0] if r else None

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import logging
 import threading
+import time
 from typing import NamedTuple
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -200,11 +201,50 @@ def check_ocr(langs: str) -> bool:
     return True
 
 
-def ocr_image(path, langs="eng", timeout=30, max_pixels=OCR_MAX_PIXELS, max_dim=OCR_MAX_DIM, max_chars=MAX_TEXT_CHARS) -> OcrResult:
-    """Never raises. JPEG/PNG/WebP only (first frame of animated files)."""
+def _otsu(a) -> int:
+    import numpy as np
+    h = np.bincount(a.ravel(), minlength=256).astype(float)
+    w0, m = np.cumsum(h), np.cumsum(h * np.arange(256))
+    w1 = w0[-1] - w0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var = (m[-1] * w0 - m * w0[-1]) ** 2 / (w0 * w1)  # between-class variance, up to a constant
+    return int(np.nanargmax(np.nan_to_num(var, nan=-1)))
+
+
+def dark_page(gray) -> bool:
+    """True for a large light page surrounded mainly by a much darker background (grayscale PIL image). Never raises.
+    Tesseract's global threshold is pulled down by such a background and loses line starts; screenshots and blanks do not match."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageFilter
+        if min(gray.size) < 32:
+            return False
+        s = gray.copy()
+        s.thumbnail((300, 300), Image.Resampling.BOX)
+        a = np.asarray(s.filter(ImageFilter.MedianFilter(5)))
+        mask = a > _otsu(a)
+        if not mask.any() or mask.all():
+            return False
+        frac = float(mask.mean())
+        edge = np.concatenate([mask[0], mask[-1], mask[:, 0], mask[:, -1]])
+        return bool(.12 <= frac <= .80 and float(a[mask].mean() - a[~mask].mean()) >= 80
+                    and float(a[~mask].mean()) < 140 and float(edge.mean()) < .45)
+    except Exception:
+        return False
+
+
+DARK_PAGE_ARGS = ["-c", "thresholding_method=2", "--psm", "4"]  # Sauvola local threshold + single column
+
+
+def ocr_image(path, langs="eng", timeout=30, max_pixels=OCR_MAX_PIXELS, max_dim=OCR_MAX_DIM, max_chars=MAX_TEXT_CHARS,
+              refresh=False) -> OcrResult:
+    """Never raises. JPEG/PNG/WebP only (first frame of animated files). Photos of a light page on a dark background use a
+    local threshold, falling back to the default settings if that pass fails or is empty and time remains.
+    refresh=True: only the dark-page pass, no fallback; status "skipped" when the image does not match."""
     from PIL import Image, ImageOps
     if not shutil.which("tesseract"):
         return OcrResult("unavailable", error="tesseract not installed")
+    deadline = time.monotonic() + timeout
     try:
         with Image.open(path) as im:
             if im.format not in ("JPEG", "PNG", "WEBP"):
@@ -219,16 +259,32 @@ def ocr_image(path, langs="eng", timeout=30, max_pixels=OCR_MAX_PIXELS, max_dim=
                 bg.paste(im, mask=im.getchannel("A"))
                 im = bg
             im.thumbnail((max_dim, max_dim))
+            gray = im.convert("L")
+            dark = dark_page(gray)
+            if refresh and not dark:
+                return OcrResult("skipped")
+            tries = [DARK_PAGE_ARGS] + ([] if refresh else [[]]) if dark else [[]]
+            r = None
             with tempfile.TemporaryDirectory() as td:
                 src = os.path.join(td, "in.png")
-                im.convert("L").save(src)
-                r = subprocess.run(["tesseract", src, "stdout", "-l", "+".join(split_langs(langs)) or "eng"], capture_output=True,
-                                   text=True, errors="replace", timeout=timeout, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+                gray.save(src)
+                for extra in tries:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    try:
+                        r = subprocess.run(["tesseract", src, "stdout", "-l", "+".join(split_langs(langs)) or "eng", *extra],
+                                           capture_output=True, text=True, errors="replace", timeout=left,
+                                           env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+                    except subprocess.TimeoutExpired:
+                        continue
+                    if r.returncode == 0 and r.stdout.strip():
+                        break
+        if r is None:
+            return OcrResult("failed", error=f"timed out after {timeout}s")
         if r.returncode != 0:
             return OcrResult("failed", error=(r.stderr.strip() or f"tesseract exit {r.returncode}")[:200])
         return OcrResult("done", r.stdout.strip()[:max_chars])
-    except subprocess.TimeoutExpired:
-        return OcrResult("failed", error=f"timed out after {timeout}s")
     except Exception as e:  # corrupt/truncated files, decompression bombs, disk errors
         return OcrResult("failed", error=f"{type(e).__name__}: {e}"[:200])
 
