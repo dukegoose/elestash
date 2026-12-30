@@ -1,3 +1,4 @@
+import type { Usage } from "./usage";
 import type { UpdateInfo } from "./updateNotice";
 import { isGatewayResponse, probeGateway, setGateway } from "./pwa";
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
@@ -141,6 +142,7 @@ export const api = {
   pushKey: () => get<{ key: string }>("/api/v1/push/vapid").then((r) => r.key),
   pushDelete: (id: number) => req("DELETE", `/api/v1/push/subscriptions/${id}`),
   pushSubscribe: (b: PushSubscriptionJSON) => req<{ id: number }>("POST", "/api/v1/push/subscriptions", b),
+  usage: () => get<Usage>("/api/v1/usage"),
   settings: () => get<Settings>("/api/v1/settings"),
   putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; ocr_enabled?: boolean; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
   putConnector: (name: string, b: Record<string, any>) => req<Record<string, any>>("PUT", `/api/v1/settings/connectors/${name}`, b),

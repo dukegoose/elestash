@@ -82,7 +82,7 @@ BY_ID = {
     "DELETE /api/v1/auth/tokens/{tid}": lambda c, w: c.delete(f"/api/v1/auth/tokens/{w['tid']}"),
 }
 # list/create endpoints with no foreign id: covered by the content tests below
-OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /api/v1/push/subscriptions", "DELETE /api/v1/push/subscriptions/{sid}", "GET /api/v1/items", "POST /api/v1/items", "POST /api/v1/capture", "GET /api/v1/tags", "POST /api/v1/tags",
+OWN_ONLY = {"GET /api/v1/usage", "GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /api/v1/push/subscriptions", "DELETE /api/v1/push/subscriptions/{sid}", "GET /api/v1/items", "POST /api/v1/items", "POST /api/v1/capture", "GET /api/v1/tags", "POST /api/v1/tags",
             "GET /api/v1/reminders", "POST /api/v1/reminders", "POST /api/v1/ai/ask", "GET /api/v1/settings", "PUT /api/v1/settings",
             "GET /api/v1/auth/me", "POST /api/v1/auth/password", "POST /api/v1/auth/logout-all", "DELETE /api/v1/auth/account", "POST /api/v1/auth/totp/setup", "POST /api/v1/auth/totp/confirm", "POST /api/v1/auth/totp/disable", "POST /api/v1/auth/totp/recovery-codes", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
             # chat linking: session-only, covered by tests/test_pairing.py

@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.1-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.2-596852.svg)](#changelog)
 
-**Current version:** `0.6.1` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
+**Current version:** `0.6.2` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -111,7 +111,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Protected first run**: a fresh install asks for a one-time setup code (printed in the container log, or set with `ELESTASH_SETUP_CODE`) before anyone can create the administrator account.
 - **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
 - **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
-- **Data ownership**: every person can download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
+- **Data ownership**: every person can see how many stashes they have and about how much storage they use, download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
 - **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
 - **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
 
@@ -192,7 +192,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.6.1", "extension_api_version": 1}
+{"status": "ok", "version": "0.6.2", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -262,7 +262,7 @@ Elestash can be installed and opened in its own window, and it keeps working as 
 - **Chrome and Edge:** press **Install Elestash**. The browser prompt opens only after you press the button.
 - **iPhone and iPad:** 1. Tap **Share** in the browser toolbar. 2. Choose **Add to Home Screen**. 3. If you see **Open as Web App**, turn it on, then tap **Add**. The Home Screen app may have separate storage from Safari and may ask you to sign in again.
 - **Shortcuts:** long-press (or right-click) the app icon for **Stash a note** and **Search**.
-- **Updates:** when a new version is ready, a notice under the header offers **Reload** or **Later**. Nothing reloads until you choose; if you have unsaved text, Reload warns first. Captures waiting to send stay on the device.
+- **Updates:** when a new version is ready, a notice under the header offers **Reload** or **Later**. Nothing reloads until you choose; if you have unsaved text, Reload warns first. **Reload** opens the new version even if another tab already updated. Captures waiting to send stay on the device.
 - **HTTPS required:** installing, reopening offline and lock-screen alerts need HTTPS (or `localhost`). Plain HTTP keeps working as a normal web app. Behind a reverse proxy, see [Remote access](docs/REMOTE_ACCESS.md#web-app-and-pwa-behind-a-proxy).
 - **Sharing text and links:** share from another app on a supported device to prefill a new capture. Shared text waits for you in the composer, even if you are offline or need to sign in first.
 - **Access gateways:** the install settings load with your sign-in, which lets installation work behind Cloudflare Access. If the gateway sign-in expires, a notice offers **Sign in again**.
@@ -394,6 +394,15 @@ curl -s "$ELESTASH_URL/api/v1/reminders" \
 
 **Result:** **201 Created** and a reminder for item 1 at 3 PM tomorrow in your timezone.
 
+**Check your stash count and storage**
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/usage" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN"
+```
+
+**Result:** **200 OK** with your own numbers only, for example `{"stashes": 128, "archived": 12, "trash": 3, "total_bytes": 412000000, "files_bytes": 405000000, "preview_bytes": 2000000, "text_bytes": 4800000, "embedding_bytes": 200000, "trash_bytes": 24000000}`. `stashes` counts items outside Trash (Archived included in it, also shown as `archived`); `trash` is the number of items in Trash. `total_bytes` is the sum of the four byte fields and includes Trash; `trash_bytes` is the part of it in Trash. Needs a token with `read` or full access (capture-only and tags-only tokens get `403`). The response is never cached. See [Stashes and storage](#your-data-and-account-safety) for what is counted.
+
 For mobile capture, see the [iOS Shortcut guide](docs/IOS_SHORTCUT.md).
 
 ## Configuration
@@ -448,7 +457,9 @@ Details:
 
 ## Your data and account safety
 
-All of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+Except for the usage check, all of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+
+**Stashes and storage** (Settings → Your data, top two rows). Shows how many stashes you have and about how much space they use. Any signed-in user sees only their own numbers, administrators included; there is no limit or quota. The count is every item you own outside Trash, Archived and Local only items included (so it can be higher than the main feed, which hides Archived); a hint shows how many are archived. Storage is calculated fresh each time Settings opens and shows "About" because it counts content, not disk blocks: the sizes of your original uploaded files, PDF preview images, stored text (titles, notes, extracted text, transcripts, recognized image text, link metadata, checklist items, tag, page and reminder names) and search embeddings. Trash is included in the total (its files stay on the server for 30 days) and a hint shows how much of the total is in Trash; permanently deleted items disappear from the next reading. Not counted: AI models, backups, the secret key, other people's data, link-preview images (loaded from other sites), temporary files, export ZIPs, offline queues on your devices, sessions and tokens, and database overhead such as indexes, the search index and free space. A file removed by hand from the server still counts until its item is permanently deleted. The total will therefore differ from the size of the Docker volume or an export ZIP. API: `GET /api/v1/usage`.
 
 **Download my library** (Settings → Your data). Enter your password (and a two-factor code if it is on) and Elestash prepares one ZIP: `library.json` (items with extracted text and transcripts, checklists, tags, pages, links, reminders, preferences; `format_version` 1), `notes/` (one Markdown file per item) and `media/` (the original uploaded files), plus a `README.txt`. Trash is included only if you tick **Include Trash**. No passwords, sessions, tokens or connector secrets are included. The ZIP is built in a private temporary folder, can be downloaded once, and is deleted after 10 minutes or at the next server start. API: `POST /api/v1/export` (`password`, `include_trash`, `totp_code`), then `GET` the returned `download_url`.
 
@@ -597,6 +608,11 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.6.2 - 2026-12-30
+
+- **Stash count and storage in Settings:** **Settings → Your data** shows how many stashes you have, including archived items and excluding Trash, and about how much storage they use. Items in Trash are included in the storage total, and their share is shown separately. Each user sees only their own usage. See [Your data and account safety](#your-data-and-account-safety).
+- **Fix: update notice stuck after Reload:** **Reload** now always opens the new version, even when another tab already took the update. **Check for updates** reports a new version only when one is actually waiting. See [Install as an app](#install-as-an-app).
 
 ### 0.6.1 - 2026-12-29
 

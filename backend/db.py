@@ -299,6 +299,11 @@ class Repo:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA temp_store=MEMORY")
+        try:  # SQLite 3.43+; older builds fall back to a byte-exact length of the BLOB-cast value
+            self.conn.execute("SELECT octet_length('é')")
+            self._blen = "octet_length({})"
+        except sqlite3.OperationalError:
+            self._blen = "length(CAST({} AS BLOB))"
         self._emb_cache: OrderedDict[int, tuple[list[int], np.ndarray]] = OrderedDict()
         self._emb_lock = threading.Lock()
         self._migrate()
@@ -439,6 +444,31 @@ class Repo:
 
     def tx(self):
         return _Tx(self)
+
+    def usage_rows(self, uid, blen=None) -> dict:
+        """Per-user counts and byte totals (Trash included in bytes; *_trash is the Trash part) from one read snapshot,
+        plus `previews`: [(filename, in_trash)] for the caller to size on disk after the lock is released."""
+        B = lambda c: "COALESCE(" + (blen or self._blen).format(c) + ",0)"
+        tr = "i.deleted_at IS NOT NULL"
+        with self.tx():
+            it = self.q1(f"SELECT COALESCE(SUM(deleted_at IS NULL),0) stashes, COALESCE(SUM(deleted_at IS NULL AND archived=1),0) archived, "
+                         f"COALESCE(SUM(deleted_at IS NOT NULL),0) trash, "
+                         f"COALESCE(SUM({B('title')}+{B('body')}+{B('content')}+{B('url')}+{B('meta')}),0) text, "
+                         f"COALESCE(SUM(CASE WHEN {tr.replace('i.', '')} THEN {B('title')}+{B('body')}+{B('content')}+{B('url')}+{B('meta')} END),0) text_trash, "
+                         f"COALESCE(SUM({B('embedding')}),0) emb, COALESCE(SUM(CASE WHEN {tr.replace('i.', '')} THEN {B('embedding')} END),0) emb_trash "
+                         "FROM items WHERE user_id=?", uid)
+            a = self.q1(f"SELECT COALESCE(SUM(a.size),0) files, COALESCE(SUM(CASE WHEN {tr} THEN a.size END),0) files_trash, "
+                        f"COALESCE(SUM({B('p.ocr_text')}),0) ocr, COALESCE(SUM(CASE WHEN {tr} THEN {B('p.ocr_text')} END),0) ocr_trash "
+                        "FROM assets a JOIN items i ON i.id=a.item_id LEFT JOIN asset_processing p ON p.asset_id=a.id WHERE i.user_id=?", uid)
+            c = self.q1(f"SELECT COALESCE(SUM({B('c.text')}),0) n, COALESCE(SUM(CASE WHEN {tr} THEN {B('c.text')} END),0) t "
+                        "FROM checklist_items c JOIN items i ON i.id=c.item_id WHERE i.user_id=?", uid)
+            other = sum(self.q1(f"SELECT COALESCE(SUM({B(col)}),0) n FROM {t} WHERE user_id=?", uid)["n"]
+                        for t, col in (("tags", "name"), ("pages", "name"), ("reminders", "title")))
+            pv = self.q(f"SELECT p.preview_filename f, {tr} t FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                        "JOIN items i ON i.id=a.item_id WHERE i.user_id=? AND p.preview_filename IS NOT NULL", uid)
+        return {"stashes": it["stashes"], "archived": it["archived"], "trash": it["trash"], "files": a["files"], "files_trash": a["files_trash"],
+                "text": it["text"] + a["ocr"] + c["n"] + other, "text_trash": it["text_trash"] + a["ocr_trash"] + c["t"],
+                "embedding": it["emb"], "embedding_trash": it["emb_trash"], "previews": [(r["f"], bool(r["t"])) for r in pv]}
 
     def close(self):
         self.conn.close()

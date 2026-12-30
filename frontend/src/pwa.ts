@@ -40,6 +40,9 @@ export const pushKind = (p: { secure: boolean; ios: boolean; standalone: boolean
 export const isGatewayResponse = (r: { type?: string; ok: boolean; status: number; contentType: string }) =>
   r.type === "opaqueredirect" || ((r.ok || r.status === 401 || r.status === 403) && !/json/i.test(r.contentType));
 
+/** Banner state: a worker waits for this page, or another tab already activated it under us (this page's code may be older; Reload just reloads). */
+export const updatePending = (waiting: boolean, controller: boolean, swapped: boolean) => swapped || (waiting && controller);
+
 // ---- in-memory intake (never localStorage/IndexedDB), survives sign-in in the same window ----
 let sharedText = "", wantStash = false, wantSearch = false;
 export function takeIntakeFromUrl() {
@@ -73,22 +76,24 @@ export async function probeGateway() {
   probing = false;
 }
 
-let reg: ServiceWorkerRegistration | undefined, lastCheck = 0, reloading = false, deferred: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = null;
+let reg: ServiceWorkerRegistration | undefined, lastCheck = 0, reloading = false, asked = false, swapped = false, deferred: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = null;
 
 export type UpdateResult = "ready" | "current" | "failed" | "unavailable";
 export async function checkForUpdate(force = true): Promise<UpdateResult> {
   if (!reg) return "unavailable";
-  if (!dueForCheck(lastCheck, Date.now(), force)) return state.updateReady ? "ready" : "current";
+  if (!dueForCheck(lastCheck, Date.now(), force)) return reg.waiting && navigator.serviceWorker.controller ? "ready" : "current";
   lastCheck = Date.now(); set({ checking: true });
   let failed = false;
   try { await reg.update(); } catch { failed = true; probeGateway(); } // offline, or a proxy login page: keep the current version
-  set({ checking: false, updateReady: !!reg.waiting && !!navigator.serviceWorker.controller });
-  return failed ? "failed" : state.updateReady ? "ready" : "current";
+  const ready = !!reg.waiting && !!navigator.serviceWorker.controller;
+  set({ checking: false, updateReady: updatePending(!!reg.waiting, !!navigator.serviceWorker.controller, swapped) });
+  return failed ? "failed" : ready ? "ready" : "current";
 }
-/** Only called when the user chose Reload: the waiting worker takes over, then this window reloads once. */
+/** Only called when the user chose Reload: the waiting worker takes over (controllerchange reloads once). Nothing waiting means another tab already activated it, so just reload. A timeout covers browsers that never fire controllerchange. */
 export function activateUpdate() {
-  if (!reg?.waiting) return;
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloading) { reloading = true; location.reload(); } });
+  const reload = () => { if (!reloading) { reloading = true; location.reload(); } };
+  if (!reg?.waiting) return reload();
+  asked = true; setTimeout(reload, 2500);
   reg.waiting.postMessage({ type: "SKIP_WAITING" });
 }
 export async function promptInstall() {
@@ -113,6 +118,11 @@ export function initPwa() {
   addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e as never; set({ installable: true }); });
   addEventListener("appinstalled", () => { deferred = null; set({ installed: true, installable: false }); });
   if (!cap.canInstall) return;
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (asked) { if (!reloading) { reloading = true; location.reload(); } } // we asked for it
+    else if (had) { swapped = true; set({ updateReady: true, dismissed: false }); } // another tab did: keep a banner whose Reload works
+  });
   navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((r) => {
     reg = r;
     const watch = (w: ServiceWorker | null) => w?.addEventListener("statechange", () => { // no controller yet = first install, not an update
