@@ -7,6 +7,7 @@ import { ItemCard } from "./Card";
 import { shortLabel } from "./titles";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Drawer } from "./Drawer";
+import { Notices } from "./Notices";
 import { BulkBar } from "./Bulk";
 import { Logo, ThemeSwitch, useToast } from "./ui";
 import { applyTheme, errMsg, setUserTz, useLocal, type Theme } from "./util";
@@ -92,6 +93,7 @@ function OfflineShell({ acct, onSignOut, onRetry }: { acct: Acct; onSignOut: () 
   }, []);
   return (
     <div className="safe-pg mx-auto max-w-xl space-y-4">
+      <Notices />
       <div className="flex items-center gap-2"><Logo mark className="h-8" /><span className="flex-1 truncate text-sm text-mute">{acct.username}</span>
         <WaitingPill count={q.items.length} onClick={() => setOpen(true)} />
         <button className="btn" onClick={onSignOut}><LogOut size={15} />Sign out</button></div>
@@ -139,7 +141,9 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
   const acct = useMemo(loadAccount, []), wq = useQueue(acct), [waitOpen, setWaitOpen] = useState(false), waited = useRef(0);
   useBackClose(open !== null, () => setOpen(null));
-  useBackClose(sheet && !desktop, () => setSheet(false));
+  const discardOk = () => !composer.current?.dirty() || confirm("Discard this unsent draft?"); // the sheet's draft, asked before Back, Close or the backdrop closes it
+  const closeSheet = () => discardOk() && setSheet(false);
+  useBackClose(sheet && !desktop, () => (discardOk() ? setSheet(false) : false));
   useBackClose(view !== "all", () => go("all"));
   const copyToComposer = (t: string) => (desktop ? composer.current?.prefill(t) : (setSheet(true), setTimeout(() => composer.current?.prefill(t), 50)));
 
@@ -181,11 +185,16 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   };
   useEffect(() => () => ctl.current?.abort(), []);
   useEffect(() => { // /?open=<id> deep link (from the browser extension): the Drawer fetches the item itself
+    const m = (e: MessageEvent) => { if (e.data?.type === "OPEN_REMINDERS") go("reminders"); }; // reminder notification clicked while this window is open
+    navigator.serviceWorker?.addEventListener("message", m);
     const u = new URL(location.href), id = Number(u.searchParams.get("open"));
-    if (!u.searchParams.has("open")) return;
-    if (Number.isInteger(id) && id > 0) setOpen(id);
-    u.searchParams.delete("open");
-    history.replaceState(null, "", u.pathname + u.search + u.hash);
+    if (u.searchParams.get("view") === "reminders") { go("reminders"); u.searchParams.delete("view"); history.replaceState(null, "", u.pathname + u.search + u.hash); }
+    if (u.searchParams.has("open")) {
+      if (Number.isInteger(id) && id > 0) setOpen(id);
+      u.searchParams.delete("open");
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+    return () => navigator.serviceWorker?.removeEventListener("message", m);
   }, []);
   useEffect(() => { setLoading(true); setItems([]); count.current = 0; load(); }, [load]);
   useEffect(() => { if (wq.items.length < waited.current) load(); waited.current = wq.items.length; }, [wq.items.length]); // queued captures just arrived on the server
@@ -387,6 +396,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
             </div>
           )}
         </header>
+        <Notices />
 
         <main ref={mainRef} className="flex-1 overflow-y-auto" id="main">
           {pull > 0 && <div className="text-center text-xs text-mute" style={{ height: pull }} aria-hidden>{pull >= 45 ? "Release to refresh" : "Pull to refresh"}</div>}
@@ -460,10 +470,10 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
       {/* Mobile capture sheet */}
       {sheet && !desktop && (
         <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label="Capture">
-          <div className="absolute inset-0 bg-black/30" onClick={() => setSheet(false)} />
+          <div className="absolute inset-0 bg-black/30" onClick={closeSheet} />
           <div className="safe-b relative max-h-[100dvh] overflow-y-auto rounded-t-3xl bg-canvas p-3 pb-6" style={{ animation: "rise .2s", maxHeight: "var(--vvh, 100dvh)" }}>
             <div className="mb-2 flex items-center justify-between px-1"><h2 className="text-lg font-semibold">New stash</h2>
-              <button className="icon-btn !h-11 !w-11" aria-label="Close" onClick={() => setSheet(false)}><X size={20} /></button></div>
+              <button className="icon-btn !h-11 !w-11" aria-label="Close" onClick={closeSheet}><X size={20} /></button></div>
             <Composer ref={composer} onCaptured={captured} />
           </div>
         </div>

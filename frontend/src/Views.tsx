@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
 import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
 import { listFor, loadAccount, removeAllFor } from "./offlineQueue";
 import { guardSignOut } from "./offlineSync";
-import { disconnectPush } from "./pwa";
+import { PUSH_FLAG, checkForUpdate, disconnectPush, getSnapshot, installKind, isIOS, isStandalone, promptInstall, pushKind, subscribe, type UpdateResult } from "./pwa";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
@@ -555,6 +555,7 @@ export function SettingsView({ density, setDensity, onTour, onSignedOut }: { den
         <Row label="Appearance"><ThemeSwitch /></Row>
         <AppearanceExtras />
         <OfflineRow />
+        <InstallRows />
         <Row label="Timezone">
           <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
             onChange={(e) => { setTz(e.target.value); setUserTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
@@ -681,29 +682,86 @@ function DeleteAccount({ me, onDeleted }: { me: Me; onDeleted: () => void }) {
 
 function PushRow() {
   const toast = useToast();
-  const ok = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window;
-  const [on, setOn] = useState(false), [busy, setBusy] = useState(false);
-  useEffect(() => { if (ok) navigator.serviceWorker.getRegistration("/sw.js").then((r) => r?.pushManager.getSubscription()).then((s) => setOn(!!s)).catch(() => {}); }, [ok]);
+  const [on, setOn] = useState(false), [busy, setBusy] = useState(false), [perm, setPerm] = useState(() => "Notification" in window ? Notification.permission : "denied");
+  const secure = window.isSecureContext, supported = secure && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  useEffect(() => { if (supported) navigator.serviceWorker.getRegistration("/sw.js").then((r) => r?.pushManager.getSubscription()).then((s) => setOn(!!s)).catch(() => {}); }, [supported]);
+  const kind = pushKind({ secure, ios: isIOS(navigator), standalone: isStandalone(window), supported, permission: perm, subscribed: on, wasOn: localStorage.getItem(PUSH_FLAG) === "1" });
   const toggle = async () => {
     setBusy(true);
     try {
-      const reg = await navigator.serviceWorker.register("/sw.js");
-      const cur = await reg.pushManager.getSubscription();
-      if (cur) { await cur.unsubscribe(); setOn(false); }
-      else {
-        if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications were not allowed in this browser");
+      if (on) {
+        const cur = await (await navigator.serviceWorker.getRegistration("/sw.js"))?.pushManager.getSubscription();
+        await cur?.unsubscribe(); localStorage.removeItem(PUSH_FLAG); setOn(false);
+      } else {
+        const p = await Notification.requestPermission(); // first await, so the browser still counts the click
+        setPerm(p);
+        if (p !== "granted") throw new Error("Notifications were not allowed in this browser");
+        const reg = await navigator.serviceWorker.register("/sw.js");
         const k = (await api.pushKey()).replace(/-/g, "+").replace(/_/g, "/");
         const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k), (c) => c.charCodeAt(0)) });
         await api.pushSubscribe(sub.toJSON());
-        setOn(true);
+        localStorage.setItem(PUSH_FLAG, "1"); setOn(true);
       }
     } catch (e) { toast({ msg: errMsg(e) }); }
     setBusy(false);
   };
+  const hint = {
+    http: "Needs HTTPS (or localhost) for lock-screen alerts. This page is on plain HTTP.",
+    "ios-tab": "On iPhone and iPad, lock-screen alerts work only in Elestash added to the Home Screen. Add it there, open it from the Home Screen, then enable push.",
+    blocked: "Notifications are blocked for Elestash. Allow them in this browser's site settings, then enable push.",
+    unsupported: "This browser doesn't support lock-screen alerts.",
+    again: "Alerts need to be enabled again on this device.",
+    ready: "Reminders show as “You have a reminder”, with no details",
+  }[kind];
   return (
-    <Row label="Lock-screen alerts" hint={ok ? "Reminders show as “You have a reminder”, with no details" : "Needs HTTPS (or localhost). See Help."}>
-      <button className="btn" disabled={!ok || busy} onClick={toggle}>{on ? "Turn off on this device" : "Enable push"}</button>
-    </Row>
+    <div className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2 last:border-0">
+      <div className="min-w-0 flex-1 basis-48 text-[15px]">Lock-screen alerts<div className="text-xs text-mute">{hint}</div></div>
+      {kind !== "ios-tab" && <div className="flex basis-full justify-end sm:basis-auto"><button className="btn" disabled={busy || kind === "http" || kind === "unsupported"} onClick={toggle}>{on ? "Turn off on this device" : "Enable push"}</button></div>}
+    </div>
+  );
+}
+
+const CHECK_MSG: Record<UpdateResult | "checking", string> = {
+  checking: "Checking…", current: "Elestash is up to date.", ready: "A new version is ready.",
+  unavailable: "Could not check for updates. Check your connection or sign in again.", failed: "Could not check for updates. Check your connection or sign in again.",
+};
+function InstallRows() {
+  const s = useSyncExternalStore(subscribe, getSnapshot);
+  const kind = installKind(s, navigator);
+  const [res, setRes] = useState<UpdateResult | "checking" | "">("");
+  const check = async () => { setRes("checking"); setRes(await checkForUpdate(true)); };
+  const row = "flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2 last:border-0";
+  const hint = (t: string) => <div className="text-xs text-mute">{t}</div>;
+  const plain: Record<string, string> = {
+    http: "Elestash works as usual in this browser. Installing, reopening offline, and push alerts need HTTPS (or localhost).",
+    safari: "In Safari, choose File, then Add to Dock.",
+    other: "Use this browser's install or app menu if it has one. Chrome and Edge can install Elestash.",
+    installed: "Elestash is installed on this device.",
+  };
+  const b = (t: string) => <b className="font-semibold">{t}</b>;
+  return (
+    <>
+      <div className={row}>
+        <div className="min-w-0 flex-1 basis-48">
+          <div className="flex items-baseline justify-between gap-3"><span className="text-[15px]">Install app</span>{kind === "installed" && <span className="text-sm font-medium">Installed</span>}</div>
+          {kind === "installable" && hint("Add Elestash to this device. It opens in its own window.")}
+          {kind === "ios" && (
+            <ol className="mt-2 flex flex-col gap-2">
+              {[<>Tap {b("Share")} in the browser toolbar.</>, <>Choose {b("Add to Home Screen")}.</>, <>If you see {b("Open as Web App")}, turn it on, then tap {b("Add")}.</>].map((t, i) => (
+                <li key={i} className="flex items-start gap-2.5 text-sm leading-snug"><span className="-mt-px inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-sunk text-xs font-semibold">{i + 1}</span><span>{t}</span></li>
+              ))}
+            </ol>
+          )}
+          {plain[kind] && hint(plain[kind])}
+        </div>
+        {kind === "installable" && <button className="btn btn-primary min-h-11 w-full sm:min-h-0 sm:w-auto" onClick={() => { promptInstall(); }}>Install Elestash</button>}
+      </div>
+      <div className={row}>
+        <div className="w-36 shrink-0 text-[15px] sm:w-44">Installed version{res && <div role="status" className="text-xs text-mute">{CHECK_MSG[res]}</div>}</div>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-3"><span className="tnum text-sm text-mute">v{__APP_VERSION__}</span>
+          <button className="btn" disabled={res === "checking"} onClick={check}>Check for updates</button></div>
+      </div>
+    </>
   );
 }
 

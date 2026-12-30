@@ -24,6 +24,7 @@ Elestash is a self-hosted app that lets individuals, households and small teams 
   - [Build from source](#build-from-source)
   - [Portainer / unRaid](#portainer--unraid)
 - [Usage](#usage)
+  - [Install as an app](#install-as-an-app)
 - [Configuration](#configuration)
 - [First run and users](#first-run-and-users)
 - [Your data and account safety](#your-data-and-account-safety)
@@ -252,6 +253,18 @@ sourdough this week
 **5. Set a reminder.** Open an item and add a reminder, or send `remind me to call Sam tomorrow at 3pm` through Telegram, Slack or email once those [connectors](#connectors) are set up.
 
 **6. Let an item expire.** In the composer, click the hourglass (**Expires**) and pick Tomorrow, In 1 week, In 1 month or a date; a pill shows the choice and the **x** removes it. In an open item, use the **Expires** row to add, change or remove the date (**Never**). Cards show a small hourglass and date, in the accent color during the last 24 hours. Elestash checks every 30 seconds and moves expired items to Trash (never deletes them on that day). A restored item no longer expires; set a new date if you want one. Voice memos and dropped files start without an expiration; set it in the item afterwards.
+
+### Install as an app
+
+Elestash can be installed and opened in its own window, and it keeps working as a normal web page if you skip this.
+
+- **Where:** Settings → General → **Install app** (right under Offline capture). **Installed version** shows the version and **Check for updates**.
+- **Chrome and Edge:** press **Install Elestash**. The browser prompt opens only after you press the button.
+- **iPhone and iPad:** 1. Tap **Share** in the browser toolbar. 2. Choose **Add to Home Screen**. 3. If you see **Open as Web App**, turn it on, then tap **Add**. The Home Screen app may have separate storage from Safari and may ask you to sign in again.
+- **Shortcuts:** long-press (or right-click) the app icon for **Stash a note** and **Search**.
+- **Updates:** when a new version is ready, a notice under the header offers **Reload** or **Later**. Nothing reloads until you choose; if you have unsaved text, Reload warns first. Captures waiting to send stay on the device.
+- **HTTPS required:** installing, reopening offline and lock-screen alerts need HTTPS (or `localhost`). Plain HTTP keeps working as a normal web app. Behind a reverse proxy, see [Remote access](docs/REMOTE_ACCESS.md#web-app-and-pwa-behind-a-proxy).
+- **Sharing from iOS:** iOS does not support Web Share Target, so use the [iOS Shortcut](docs/IOS_SHORTCUT.md).
 
 ### Save from your browser
 

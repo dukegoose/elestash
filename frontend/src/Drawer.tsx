@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useReportUnsaved } from "./unsaved";
 import { Download, Link2, Lock, LockOpen, X } from "lucide-react";
 import { api, type Item, type PageInfo, type Reminder, type Suggestions } from "./api";
 import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
@@ -18,6 +19,7 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
   const [tab, setTab] = useState<Tab>("details"), [busy, setBusy] = useState(false);
   const [showTitle, setShowTitle] = useState(false), [titleDirty, setTitleDirty] = useState(false);
 
+  useReportUnsaved(!!item && (body !== item.body || title !== item.title || tags !== item.tags.filter((t) => !t.auto).map((t) => t.name).join(" ")));
   const load = (it: Item) => {
     setItem(it); setTitle(it.title); setBody(it.body); setShowTitle(!!meaningfulTitle(it) && !isPlainNote(it)); setTitleDirty(false);
     setTags(it.tags.filter((t) => !t.auto).map((t) => t.name).join(" "));

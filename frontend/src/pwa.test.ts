@@ -38,3 +38,34 @@ test("theme color follows palette, then dark, then light", () => {
   assert.equal(themeColor("navy", true), "#0B1426");
   assert.equal(themeColor("cream", false), "#F6F0E1");
 });
+
+import { installKind, isGatewayResponse, pushKind } from "./pwa.ts";
+const ios = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1" };
+const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Version/17 Safari/605.1.15" };
+test("installKind", () => {
+  const s = { installed: false, secure: true, installable: false };
+  assert.equal(installKind({ ...s, installed: true }, {}), "installed");
+  assert.equal(installKind({ ...s, secure: false }, ios), "http");
+  assert.equal(installKind({ ...s, installable: true }, {}), "installable");
+  assert.equal(installKind(s, ios), "ios");
+  assert.equal(installKind(s, mac), "safari");
+  assert.equal(installKind(s, { userAgent: "Firefox" }), "other");
+});
+test("pushKind", () => {
+  const p = { secure: true, ios: false, standalone: false, supported: true, permission: "default", subscribed: false, wasOn: false };
+  assert.equal(pushKind({ ...p, secure: false }), "http");
+  assert.equal(pushKind({ ...p, ios: true }), "ios-tab");
+  assert.equal(pushKind({ ...p, ios: true, standalone: true }), "ready");
+  assert.equal(pushKind({ ...p, supported: false }), "unsupported");
+  assert.equal(pushKind({ ...p, permission: "denied" }), "blocked");
+  assert.equal(pushKind({ ...p, permission: "granted", wasOn: true }), "again");
+  assert.equal(pushKind({ ...p, permission: "granted", wasOn: true, subscribed: true }), "ready");
+});
+test("isGatewayResponse", () => {
+  assert.ok(isGatewayResponse({ type: "opaqueredirect", ok: false, status: 0, contentType: "" }));
+  assert.ok(isGatewayResponse({ ok: true, status: 200, contentType: "text/html" }));
+  assert.ok(isGatewayResponse({ ok: false, status: 403, contentType: "text/html" }));
+  assert.ok(!isGatewayResponse({ ok: true, status: 200, contentType: "application/json" }));
+  assert.ok(!isGatewayResponse({ ok: false, status: 401, contentType: "application/json" }));
+  assert.ok(!isGatewayResponse({ ok: false, status: 500, contentType: "text/html" }));
+});

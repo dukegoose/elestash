@@ -22,6 +22,24 @@ export function readIntake(search: string) {
   return { shared, stash, find, touched: touched.length > 0, rest: q ? "?" + q : "" };
 }
 
+export type Env = { userAgent?: string; platform?: string; maxTouchPoints?: number };
+/** iPhone, iPad, iPod, and iPadOS in its desktop (Macintosh) mode. */
+export const isIOS = (n: Env) => /iPhone|iPad|iPod/.test(n.userAgent ?? "") || (n.platform === "MacIntel" && (n.maxTouchPoints ?? 0) > 1);
+export const isMacSafari = (n: Env) => !isIOS(n) && /Macintosh/.test(n.userAgent ?? "") && /Safari\//.test(n.userAgent ?? "") && !/Chrome|Chromium|Edg|Firefox|FxiOS/.test(n.userAgent ?? "");
+export type InstallKind = "installed" | "http" | "installable" | "ios" | "safari" | "other";
+export const installKind = (s: { installed: boolean; secure: boolean; installable: boolean }, n: Env): InstallKind =>
+  s.installed ? "installed" : !s.secure ? "http" : s.installable ? "installable" : isIOS(n) ? "ios" : isMacSafari(n) ? "safari" : "other";
+
+export type PushKind = "http" | "ios-tab" | "unsupported" | "blocked" | "again" | "ready";
+export const PUSH_FLAG = "elestash-push-on"; // set while this device has push on; kept after sign-out so we can say "enable again"
+export const pushKind = (p: { secure: boolean; ios: boolean; standalone: boolean; supported: boolean; permission: string; subscribed: boolean; wasOn: boolean }): PushKind =>
+  !p.secure ? "http" : p.ios && !p.standalone ? "ios-tab" : !p.supported ? "unsupported" : p.permission === "denied" ? "blocked"
+  : !p.subscribed && p.wasOn && p.permission === "granted" ? "again" : "ready";
+
+/** An expired gateway (e.g. Cloudflare Access) answers with a redirect or an HTML page; Elestash always answers the API with JSON. */
+export const isGatewayResponse = (r: { type?: string; ok: boolean; status: number; contentType: string }) =>
+  r.type === "opaqueredirect" || ((r.ok || r.status === 401 || r.status === 403) && !/json/i.test(r.contentType));
+
 // ---- in-memory intake (never localStorage/IndexedDB), survives sign-in in the same window ----
 let sharedText = "", wantStash = false, wantSearch = false;
 export function takeIntakeFromUrl() {
@@ -37,21 +55,35 @@ export const consumeShared = () => { sharedText = ""; };
 export const consumeShortcut = (k: "stash" | "search") => { const v = k === "stash" ? wantStash : wantSearch; if (k === "stash") wantStash = false; else wantSearch = false; return v; };
 
 // ---- state for React ----
-export type PwaState = { updateReady: boolean; installed: boolean; installable: boolean; secure: boolean; checking: boolean };
-let state: PwaState = { updateReady: false, installed: false, installable: false, secure: false, checking: false };
+export type PwaState = { updateReady: boolean; installed: boolean; installable: boolean; secure: boolean; checking: boolean; dismissed: boolean; gateway: boolean };
+let state: PwaState = { updateReady: false, installed: false, installable: false, secure: false, checking: false, dismissed: false, gateway: false };
 const subs = new Set<() => void>();
 const set = (p: Partial<PwaState>) => { state = { ...state, ...p }; subs.forEach((f) => f()); };
 export const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
 export const getSnapshot = () => state;
+export const dismissUpdate = () => set({ dismissed: true });
+export const setGateway = (gateway: boolean) => { if (state.gateway !== gateway) set({ gateway }); };
+let probing = false;
+/** Called when a request failed while the browser says it is online: a manual-redirect probe tells a gateway login redirect from a real outage. */
+export async function probeGateway() {
+  if (probing || !navigator.onLine) return;
+  probing = true;
+  try { const r = await fetch("/api/v1/auth/setup-status", { redirect: "manual", cache: "no-store", credentials: "same-origin" }); if (isGatewayResponse({ type: r.type, ok: r.ok, status: r.status, contentType: r.headers.get("content-type") || "" })) setGateway(true); }
+  catch { /* really offline */ }
+  probing = false;
+}
 
 let reg: ServiceWorkerRegistration | undefined, lastCheck = 0, reloading = false, deferred: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = null;
 
-export async function checkForUpdate(force = true) {
-  if (!reg || !dueForCheck(lastCheck, Date.now(), force)) return false;
+export type UpdateResult = "ready" | "current" | "failed" | "unavailable";
+export async function checkForUpdate(force = true): Promise<UpdateResult> {
+  if (!reg) return "unavailable";
+  if (!dueForCheck(lastCheck, Date.now(), force)) return state.updateReady ? "ready" : "current";
   lastCheck = Date.now(); set({ checking: true });
-  try { await reg.update(); } catch { /* offline, or a proxy login page: keep the current version */ }
+  let failed = false;
+  try { await reg.update(); } catch { failed = true; probeGateway(); } // offline, or a proxy login page: keep the current version
   set({ checking: false, updateReady: !!reg.waiting && !!navigator.serviceWorker.controller });
-  return state.updateReady;
+  return failed ? "failed" : state.updateReady ? "ready" : "current";
 }
 /** Only called when the user chose Reload: the waiting worker takes over, then this window reloads once. */
 export function activateUpdate() {
@@ -84,7 +116,7 @@ export function initPwa() {
   navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((r) => {
     reg = r;
     const watch = (w: ServiceWorker | null) => w?.addEventListener("statechange", () => { // no controller yet = first install, not an update
-      if (w.state === "installed" && navigator.serviceWorker.controller) set({ updateReady: true });
+      if (w.state === "installed" && navigator.serviceWorker.controller) set({ updateReady: true, dismissed: false });
     });
     watch(r.installing); r.addEventListener("updatefound", () => watch(r.installing));
     if (r.waiting && navigator.serviceWorker.controller) set({ updateReady: true });
