@@ -187,3 +187,23 @@ describe("disconnect", () => {
     expect(await store.all()).toEqual([]);
   });
 });
+
+describe("remote access headers and the queue", () => {
+  it("queued records hold no header secrets, and replaced headers let a gateway-blocked capture retry", async () => {
+    const { sendCapture, setHeaderLoader } = await import("../../src/api.ts");
+    let rec: { origin: string; headers: { name: string; value: string }[] } = { origin: "https://stash.example.com", headers: [{ name: "X-Gate", value: "EXPIRED" }] };
+    setHeaderLoader(async () => rec);
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: any) => init.headers["X-Gate"] === "FRESH"
+      ? new Response(JSON.stringify({ item_id: 1, processing_status: "done", warnings: [], path: "" }), { status: 201, headers: { "Content-Type": "application/json" } })
+      : new Response(null, { status: 302 })));
+    send.mockImplementation((c: Connection, key: string, p: CapturePayload) => sendCapture(c.serverUrl, c.token, key, p));
+    expect(await q.stash(pl(), "a")).toEqual({ status: "queued" });
+    expect(JSON.stringify(await store.all())).not.toMatch(/EXPIRED|X-Gate/);
+    expect((await store.all())[0].errorMessage).toMatch(/remote access headers/);
+    rec = { ...rec, headers: [{ name: "X-Gate", value: "FRESH" }] };
+    await q.flush(true);
+    expect(await store.all()).toHaveLength(0);
+    expect(JSON.stringify(await store.all())).not.toContain("FRESH");
+    vi.unstubAllGlobals(); setHeaderLoader(async () => null);
+  });
+});

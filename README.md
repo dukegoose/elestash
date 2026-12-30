@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.4.0-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.5.0-596852.svg)](#changelog)
 
-**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.5.0` (pre-1.0) · **Browser extension:** `0.10.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -50,6 +50,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Options while saving**: use checklist mode, set a reminder at the same time, or mark an item **Local only**.
 - **Expiration dates** (optional): choose when an item should leave your library. Any item type can expire; by default nothing does. At the end of the chosen day (your timezone) the item moves to Trash, where you can restore it for 30 days.
 - **Installable web app**: install Elestash as a progressive web app on desktop or mobile. Supported devices can share text and links to Elestash to prefill a new capture. The layout adapts to phones and supports pull to refresh.
+- **Offline capture** (notes and photos): if Elestash is unreachable when you press Stash, the capture is saved on this device and sent automatically when the server is back, once only, even if a reply was lost. **N waiting** in the top bar lists waiting captures (Retry now, delete, copy text, or choose a new expiration if one passed). Reminders, voice memos, video, PDFs and other files need a connection. Captures older than 90 days are not sent automatically. Opening the app while the server is down works on **HTTPS or localhost** (a service worker keeps only the public app shell: page, scripts, styles, icons; never API responses, media or your library). On **plain HTTP** (for example a home network address), captures can still be saved while the tab stays open, but reopening Elestash offline is not possible. Waiting captures are stored **unencrypted** in this browser until sent; on sign-out you can send, keep or delete them, and a different user on the same browser never sees them.
 - **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
 - **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
 - **iOS Shortcut and HTTP API**: save from the iPhone share sheet ([iOS Shortcut guide](docs/IOS_SHORTCUT.md)) or use the `POST /api/v1/capture` API (JSON or multipart). Interactive API docs are optional.
@@ -60,7 +61,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Save from the browser**: use the toolbar button or **Alt+Shift+E** to stash the current page or selected text, with a title, note, tag suggestions, **Local only** and **Skip link preview**. Right-click to stash a page, selection, link or image, or assign an optional shortcut that stashes immediately.
 - **Default tags**: add default tags to every capture, and open a saved item directly in Elestash. The server downloads saved images; if that fails, it keeps the link and marks it `#needs-media`.
 - **Offline queue**: captures are stored on the device first and sent again automatically when the server is unreachable. Each capture is created only once. The queue holds up to 100 captures or 50 MB.
-- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md).
+- **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md). For access from outside your home network, see [remote access](docs/REMOTE_ACCESS.md): Tailscale, a reverse proxy, or Cloudflare Access, where the extension can send optional HTTPS-only remote access headers (such as a Cloudflare Access service token).
 
 ### Search and content processing
 - **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.
@@ -190,7 +191,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.4.0", "extension_api_version": 1}
+{"status": "ok", "version": "0.5.0", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -272,7 +273,7 @@ export ELESTASH_URL=http://localhost:27246
 export ELESTASH_TOKEN='replace-with-your-token'
 ```
 
-The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. With `sync=true`, existing extraction (transcripts, PDF text, link previews) stays synchronous, while image text recognition and PDF previews are still queued in the background. `GET /api/v1/media/{asset_id}/preview` returns a PDF's first-page JPEG preview with the same ownership checks as the media route; items list `has_preview`, `preview_url`, `ocr_status` and `ocr_text` per file. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
+The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. With `sync=true`, existing extraction (transcripts, PDF text, link previews) stays synchronous, while image text recognition and PDF previews are still queued in the background. `GET /api/v1/media/{asset_id}/preview` returns a PDF's first-page JPEG preview with the same ownership checks as the media route; items list `has_preview`, `preview_url`, `ocr_status` and `ocr_text` per file. Successful captures return **201 Created**. Optionally send an `Idempotency-Key` header (1-128 printable ASCII characters) on `POST /api/v1/capture` or `POST /api/v1/items`: a retry with the same key and content returns the original item (**200**) instead of creating another, the same key with different content gets **409**, and keys are remembered for 90 days. The web app also sends `X-Elestash-User-Id` and `X-Elestash-Instance-Id` (from `GET /api/v1/auth/me`, which now returns `server_instance_id` and `offline_capture`) so a capture queued for another account or server is rejected with **409**. The responses below are shortened; item IDs depend on your library.
 
 **Save a note**
 
@@ -579,6 +580,20 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.5.0 - 2026-12-29
+
+**Offline capture**
+- The web app and installed PWA save notes and photos while the server is unreachable and send them automatically when it returns, without creating duplicates.
+- Over HTTPS or localhost, Elestash can reopen offline to a limited capture screen. Only the public app files are cached, never library data. See [Privacy](docs/PRIVACY.md).
+- The database upgrades automatically to schema version 15.
+
+**Browser extension 0.10.0**
+- Added optional custom headers so the extension can connect through an access gateway, with a **Cloudflare Access** preset. Headers are sent only over HTTPS to the configured server.
+- Added the [remote access guide](docs/REMOTE_ACCESS.md).
+
+**Fixes**
+- Fixed the composer's **Expires** button highlight so its rounded background fully contains the label.
 
 ### 0.4.0 - 2026-12-29
 

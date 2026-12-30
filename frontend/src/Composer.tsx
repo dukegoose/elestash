@@ -2,13 +2,15 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { CheckSquare, Lock, LockOpen, Mic, Paperclip, Send, Square, X, Link as LinkIcon, Bell, Hourglass } from "lucide-react";
 import { api } from "./api";
 import { ExpiryButton, ReminderButton, useToast } from "./ui";
-import { shortDay } from "./expiry";
-import { errMsg, named } from "./util";
+import { dayEnd, shortDay } from "./expiry";
+import { errMsg, getUserTz, named } from "./util";
+import { enqueue, loadAccount, newKey, QueueError, unreachable } from "./offlineQueue";
+import { captureHeaders } from "./offlineSync";
 
 export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void };
 
 /** One capture call. Used by the composer, voice memos and drag-and-drop. */
-export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null; expires?: string | null }) {
+export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null; expires?: string | null; key?: string }) {
   const fd = new FormData();
   if (f.text) fd.set("text", f.text);
   if (f.checklist) fd.set("kind", "checklist");
@@ -16,7 +18,7 @@ export async function captureForm(f: { text?: string; files?: File[]; checklist?
   if (f.expires) fd.set("expires_at", f.expires);
   fd.set("source", "web");
   for (const file of f.files ?? []) fd.append("file", named(file, "upload"));
-  const item = await api.capture(fd);
+  const item = await api.capture(fd, f.key ? captureHeaders(f.key, loadAccount()) : undefined);
   if (f.remindAt) await api.createReminder({ item_id: item.id, due_at: f.remindAt.toISOString() });
   return item;
 }
@@ -32,15 +34,34 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
     catch (e) { toast({ msg: errMsg(e) }); }
   });
 
+  const key = useRef<string | null>(null); // made when Stash is first pressed; reused by every retry of the same content
+  useEffect(() => { key.current = null; }, [text, files, checklist, localOnly, expires]);
   useEffect(() => { const t = ta.current!; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 320) + "px"; }, [text]);
 
   const submit = async () => {
     if (busy || (!text.trim() && !files.length)) return;
     setBusy(true);
+    const k = key.current ??= newKey(), acct = loadAccount(), photosOnly = files.every((f) => f.type.startsWith("image/"));
+    const done = () => { setText(""); setFiles([]); setRemind(null); setExpires(null); setChecklist(false); onCaptured(); };
+    const save = async () => { // IndexedDB first; the composer is cleared only after it succeeds
+      try {
+        await enqueue(acct!, { body: text, localOnly, checklist, expiresAt: expires ? dayEnd(expires, getUserTz()) : null,
+          photos: files.map((f) => { const n = named(f, "upload"); return { name: n.name, type: n.type, blob: n as Blob }; }) }, k);
+        done(); toast({ msg: "Saved on this device. It will send when Elestash is reachable." });
+      } catch (e) { toast({ msg: e instanceof QueueError ? e.message : errMsg(e) }); }
+    };
+    const queueable = !remind && photosOnly && !!acct?.offline_capture;
     try {
-      await captureForm({ text, files, checklist: checklist && !files.length, localOnly, remindAt: remind, expires });
-      setText(""); setFiles([]); setRemind(null); setExpires(null); setChecklist(false); onCaptured();
-    } catch (e) { toast({ msg: errMsg(e) }); }
+      if (!navigator.onLine) {
+        if (remind) toast({ msg: "Reminders need a connection. Remove the reminder, or try again when connected. Your note is still here." });
+        else if (!photosOnly) toast({ msg: "Offline capture supports notes and photos only. Your note and files are still here." });
+        else if (!acct?.offline_capture) toast({ msg: "This server does not support offline capture. Your note is still here." });
+        else await save();
+      } else {
+        await captureForm({ text, files, checklist: checklist && !files.length, localOnly, remindAt: remind, expires, key: k });
+        done();
+      }
+    } catch (e) { if (queueable && unreachable(e)) await save(); else toast({ msg: errMsg(e) }); }
     setBusy(false);
   };
 

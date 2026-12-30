@@ -457,7 +457,7 @@ def test_migration_13_to_14_and_fresh(tmp_path):
     r.close()
     r = Repo(p)
     assert list(tmp_path.glob("v13.db.pre-v14-*.bak"))
-    assert r.get_item(uid, iid)["title"] == "keep" and r.q1("PRAGMA user_version")["user_version"] == 14
+    assert r.get_item(uid, iid)["title"] == "keep" and r.q1("PRAGMA user_version")["user_version"] == 15
     assert r.set_proc("a" * 32, ocr_status="done") and not r.set_proc("b" * 32, ocr_status="done")
     r.x("DELETE FROM items WHERE id=?", iid)  # cascade
     assert r.q("SELECT * FROM asset_processing") == []

@@ -180,7 +180,8 @@ def delete_account(body: AccountDelete, request: Request, resp: Response, p: Pri
 @router.get("/me")
 def me(p: Principal = Depends(principal), state: AppState = Depends(get_state)):
     return {**state.repo.get_user(p.user_id), "scopes": sorted(p.scopes), "via": p.via,
-            "mappings": state.repo.mappings(p.user_id)}
+            "mappings": state.repo.mappings(p.user_id),
+            "server_instance_id": state.repo.kv_get("server:instance_id"), "offline_capture": True}
 
 
 @router.post("/password")

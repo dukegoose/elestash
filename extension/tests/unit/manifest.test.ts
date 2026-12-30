@@ -17,7 +17,7 @@ describe.each(["chromium", "firefox"] as const)("%s manifest", (target) => {
     expect(m.externally_connectable).toBeUndefined();
   });
   it("declares identity and commands", () => {
-    expect(m).toMatchObject({ manifest_version: 3, name: "Save to Elestash", version: "0.9.0", version_name: "0.9.0-dev" });
+    expect(m).toMatchObject({ manifest_version: 3, name: "Save to Elestash", version: "0.10.0", version_name: "0.10.0-dev" });
     expect(m.commands._execute_action.suggested_key.default).toBe("Alt+Shift+E");
     expect(m.commands["stash-immediately"].suggested_key).toBeUndefined();
   });

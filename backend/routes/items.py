@@ -1,7 +1,10 @@
+import hashlib
+import json
 import re
-from datetime import UTC, datetime
+import sqlite3
+from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -88,11 +91,81 @@ def _expiry(state, uid, value):
         raise HTTPException(422, str(e))
 
 
-async def _capture(request: Request, sync: bool, state: AppState, uid: int):
-    args = await _parse_capture(request, state)
+KEY_RE = re.compile(r"[\x21-\x7e]{1,128}")
+WEB_CAPTURE_KEEP = timedelta(days=90)
+
+
+def _fingerprint(args: dict) -> str:
+    """Parsed fields + file names, MIME types and bytes: never the multipart boundary."""
+    h = hashlib.sha256(json.dumps({k: v for k, v in args.items() if k != "files"}, sort_keys=True, default=str).encode())
+    for name, ct, fo in args["files"]:
+        fo.seek(0)
+        h.update(json.dumps([name, ct]).encode() + hashlib.sha256(fo.read()).digest())
+        fo.seek(0)
+    return h.hexdigest()
+
+
+def _replay(state, uid, key, fp, response):
+    """None if the key is unseen; else the original result (409 if the same key carried different content)."""
+    cutoff = (datetime.now(UTC) - WEB_CAPTURE_KEEP).isoformat(timespec="seconds")
+    r = state.repo.q1("SELECT fingerprint, item_id FROM web_captures WHERE user_id=? AND capture_key=? AND created_at>=?", uid, key, cutoff)
+    if not r:
+        return None
+    if r["fingerprint"] != fp:
+        raise HTTPException(409, "Idempotency-Key was already used with different content")
+    response.status_code = 200
+    item = state.repo.get_item(uid, r["item_id"]) if r["item_id"] else None
+    if item and not item.get("deleted_at"):
+        return item
+    return {"id": r["item_id"], "deleted": True, "replayed": True}  # never recreate a deleted item
+
+
+def _idempotent_capture(state, uid, key, args, sync, response):
+    fp = _fingerprint(args)
+    if (prev := _replay(state, uid, key, fp, response)) is not None:  # before time-sensitive checks
+        return prev
     if args["expires_at"] is not None:
         args["expires_at"] = _expiry(state, uid, args["expires_at"])
+    repo = state.repo
     try:
+        with repo.tx():
+            repo.x("DELETE FROM web_captures WHERE created_at<?", (datetime.now(UTC) - WEB_CAPTURE_KEEP).isoformat(timespec="seconds"))
+            item = capture_item(state, uid, defer_worker=True, **args)
+            try:
+                repo.x("INSERT INTO web_captures(user_id,capture_key,fingerprint,item_id,created_at) VALUES(?,?,?,?,?)",
+                       uid, key, fp, item["id"], datetime.now(UTC).isoformat(timespec="seconds"))
+            except BaseException:  # the item rolls back; its file would not
+                for a in item["assets"]:
+                    (state.settings.upload_dir / repo.get_asset(uid, a["id"])["stored_name"]).unlink(missing_ok=True)
+                raise
+    except sqlite3.IntegrityError:  # concurrent duplicate won the insert
+        if (prev := _replay(state, uid, key, fp, response)) is not None:
+            return prev
+        raise
+    if sync:
+        from ..worker import process_item
+        process_item(state, item["id"])
+        item = repo.get_item(uid, item["id"])
+    elif state.worker:  # only after the commit, so the worker can see the item
+        state.worker.submit(item["id"])
+    return item
+
+
+async def _capture(request: Request, sync: bool, state: AppState, uid: int, response: Response):
+    key = request.headers.get("idempotency-key")
+    if key is not None and not KEY_RE.fullmatch(key):
+        raise HTTPException(400, "Idempotency-Key must be 1-128 printable ASCII characters")
+    if key is not None:  # a mismatched target is rejected before anything is parsed or created
+        if (u := request.headers.get("x-elestash-user-id")) is not None and u != str(uid):
+            raise HTTPException(409, "This capture was queued for a different Elestash account")
+        if (i := request.headers.get("x-elestash-instance-id")) is not None and i != state.repo.kv_get("server:instance_id"):
+            raise HTTPException(409, "This capture was queued for a different Elestash server")
+    args = await _parse_capture(request, state)
+    try:
+        if key is not None:
+            return await run_in_threadpool(_idempotent_capture, state, uid, key, args, sync, response)
+        if args["expires_at"] is not None:
+            args["expires_at"] = _expiry(state, uid, args["expires_at"])
         return await run_in_threadpool(lambda: capture_item(state, uid, sync=sync, **args))
     except security.UploadError as e:
         raise HTTPException(e.status, str(e))
@@ -101,15 +174,15 @@ async def _capture(request: Request, sync: bool, state: AppState, uid: int):
 
 
 @router.post("/capture", status_code=201)
-async def capture(request: Request, sync: bool = False, p: Principal = Depends(require("capture:write")),
+async def capture(request: Request, response: Response, sync: bool = False, p: Principal = Depends(require("capture:write")),
                   state: AppState = Depends(get_state)):
-    return await _capture(request, sync, state, p.user_id)
+    return await _capture(request, sync, state, p.user_id, response)
 
 
 @router.post("/items", status_code=201)
-async def create_item(request: Request, sync: bool = False, p: Principal = Depends(require("admin")),
+async def create_item(request: Request, response: Response, sync: bool = False, p: Principal = Depends(require("admin")),
                       state: AppState = Depends(get_state)):
-    return await _capture(request, sync, state, p.user_id)
+    return await _capture(request, sync, state, p.user_id, response)
 
 
 # ---------- list / search ----------

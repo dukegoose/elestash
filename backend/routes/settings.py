@@ -33,6 +33,7 @@ def _view(state, p: Principal):
            "digest_enabled": False, "digest_hour": 8, "digest_channel": "chat", "ocr_enabled": True, **state.repo.prefs(p.user_id),
            "ai_enabled": bool(connector_config(state, "ai")["enabled"]),  # flags only; provider details stay admin-only
            "chat_enabled": {n: bool(connector_config(state, n)["enabled"]) for n in ("telegram", "slack")}}
+    out.update(server_instance_id=state.repo.kv_get("server:instance_id"), offline_capture=True)
     if p.is_admin and p.via == "cookie":
         out["connectors"] = {n: public_connector_config(state, n) for n in CONNECTOR_DEFAULTS}
     return out

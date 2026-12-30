@@ -39,6 +39,8 @@ Use HTTPS when you can. Plain `http://` to a LAN address is allowed after you ti
 ### Reverse proxies and access gateways
 A normal reverse proxy that forwards to Elestash works. The extension sends a Bearer token and no cookies, so an interactive gateway (such as a Cloudflare Access login page) answers with a login page or redirect and the extension reports that a gateway answered. Options: reach the server over Tailscale or another private network, or give the extension's requests a dedicated gateway policy (for example a service-token or path-bypass rule for `/api/v1/extension/*`). Enter the final server address, not one that redirects.
 
+For gateways that accept a header-based credential (such as a Cloudflare Access service token), open **Remote access headers (optional)** on the setup page, add the headers (the **Cloudflare Access** preset fills in the names) and then pair. Headers work over HTTPS only, are sent only to your configured server's exact origin, and can be changed with **Replace** or deleted with **Remove** without pairing again. Full setups (Tailscale, Caddy/nginx, Cloudflare Tunnel) are in the [remote access guide](REMOTE_ACCESS.md).
+
 ## Stash
 
 - **Toolbar button or `Alt+Shift+E`:** opens the popup with title, URL, note, tags, *Local only* and *Skip link preview*. Stash with the button or `Ctrl+Enter` (`Cmd+Enter` on Mac). If text is selected, choose **Stash page** or **Stash selection**.

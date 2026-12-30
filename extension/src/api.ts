@@ -1,4 +1,6 @@
 // The ONLY module that calls fetch(). Every request is pinned to the configured server's exact origin.
+import { validateRecord, type HeaderRecord } from "./headers.ts";
+import { getHeaderRecord } from "./storage.ts";
 import { assertExactOrigin, parseServerUrl } from "./url.ts";
 
 export type ErrorKind =
@@ -12,8 +14,8 @@ export class ApiError extends Error {
 }
 
 const MESSAGES: Record<ErrorKind, string> = {
-  redirect: "The server redirected the request. Enter its final address (for example the https:// one).",
-  gateway_html: "A login page or proxy answered instead of Elestash. Extensions cannot sign in to access gateways; allow this device through or use a direct address.",
+  redirect: "The server redirected the request. Enter its final address (for example the https:// one). If you use a remote access gateway, check your remote access headers.",
+  gateway_html: "A login page or proxy answered instead of Elestash. Extensions cannot sign in to access gateways; allow this device through, check your remote access headers, or use a direct address.",
   old_server: "This server does not support the browser extension yet. Update Elestash and try again.",
   unauthorized: "This connection is no longer valid. Reconnect to continue.",
   forbidden: "This connection is not allowed to do that. Check its permissions in Elestash.",
@@ -40,7 +42,12 @@ export type CapturePayload = {
 };
 export type CaptureResult = { item_id: number; processing_status: string; warnings: string[]; path: string };
 
-type Opts = { method?: string; token?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number };
+/** Tests swap this; production reads the single stored record at send time (queued captures never carry secrets). */
+let loadStored: () => Promise<HeaderRecord | null> = getHeaderRecord;
+export const setHeaderLoader = (f: () => Promise<HeaderRecord | null>) => { loadStored = f; };
+
+// `custom`: undefined = use the stored headers, null = none, record = unsaved headers being tested.
+type Opts = { custom?: HeaderRecord | null; method?: string; token?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number };
 
 async function request<T>(serverUrl: string, path: string, o: Opts = {}): Promise<T> {
   const parsed = parseServerUrl(serverUrl);
@@ -48,7 +55,15 @@ async function request<T>(serverUrl: string, path: string, o: Opts = {}): Promis
   const url = new URL(path, parsed.url).href;
   assertExactOrigin(url, parsed.url);
 
-  const headers: Record<string, string> = { Accept: "application/json", ...o.headers };
+  const rec = o.custom === undefined ? await loadStored() : o.custom;
+  const extra: Record<string, string> = {};
+  if (rec) {
+    const bad = validateRecord(rec);
+    if (bad) throw new Error(bad);
+    // Only the exact HTTPS origin the headers were saved for ever receives them.
+    if (new URL(url).protocol === "https:" && new URL(url).origin === rec.origin) for (const h of rec.headers) extra[h.name] = h.value;
+  }
+  const headers: Record<string, string> = { ...extra, Accept: "application/json", ...o.headers };
   if (o.body !== undefined) headers["Content-Type"] = "application/json";
   if (o.token) headers.Authorization = `Bearer ${o.token}`;
 
@@ -83,24 +98,24 @@ async function request<T>(serverUrl: string, path: string, o: Opts = {}): Promis
   }
 }
 
-export async function checkServerInfo(serverUrl: string): Promise<Info> {
-  const info = await request<Info>(serverUrl, "/api/v1/extension/info");
+export async function checkServerInfo(serverUrl: string, custom?: HeaderRecord | null): Promise<Info> {
+  const info = await request<Info>(serverUrl, "/api/v1/extension/info", { custom });
   if (info?.product !== "elestash" || typeof info.api_version !== "number") throw new ApiError("old_server", MESSAGES.old_server);
   return info;
 }
 
-export const pairWithCode = (serverUrl: string, code: string) =>
-  request<Paired>(serverUrl, "/api/v1/extension/pair", { method: "POST", body: { code: code.trim() } });
+export const pairWithCode = (serverUrl: string, code: string, custom?: HeaderRecord | null) =>
+  request<Paired>(serverUrl, "/api/v1/extension/pair", { method: "POST", body: { code: code.trim() }, custom });
 
 /** Validates a token; refuses admin-scoped tokens. */
-export async function verifyConnection(serverUrl: string, token: string): Promise<ConnectionInfo> {
-  const c = await request<ConnectionInfo>(serverUrl, "/api/v1/extension/connection", { token });
+export async function verifyConnection(serverUrl: string, token: string, custom?: HeaderRecord | null): Promise<ConnectionInfo> {
+  const c = await request<ConnectionInfo>(serverUrl, "/api/v1/extension/connection", { token, custom });
   if (c.scopes?.includes("admin")) throw new ApiError("admin_token_refused", MESSAGES.admin_token_refused);
   return c;
 }
 
-export async function fetchTags(serverUrl: string, token: string): Promise<TagInfo[]> {
-  return (await request<{ tags: TagInfo[] }>(serverUrl, "/api/v1/extension/tags", { token })).tags;
+export async function fetchTags(serverUrl: string, token: string, custom?: HeaderRecord | null): Promise<TagInfo[]> {
+  return (await request<{ tags: TagInfo[] }>(serverUrl, "/api/v1/extension/tags", { token, custom })).tags;
 }
 
 export const disconnectServer = (serverUrl: string, token: string) =>

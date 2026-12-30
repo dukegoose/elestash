@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Bell, Check, Copy, Sparkles, Trash2, X } from "lucide-react";
 import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRow } from "./api";
 import { ItemCard } from "./Card";
+import { listFor, loadAccount, removeAllFor } from "./offlineQueue";
+import { guardSignOut } from "./offlineSync";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
@@ -281,7 +283,10 @@ function SignOutEverywhere({ onSignedOut }: { onSignedOut: () => void }) {
   const [asking, setAsking] = useState(false), [integ, setInteg] = useState(false), [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
-    try { await api.logoutAll(integ); onSignedOut(); }
+    try {
+      if (!(await guardSignOut(loadAccount()))) { setBusy(false); return; }
+      await api.logoutAll(integ); onSignedOut();
+    }
     catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }
   };
   return (
@@ -547,6 +552,7 @@ export function SettingsView({ density, setDensity, onTour, onSignedOut }: { den
       <Group title="General">
         <Row label="Appearance"><ThemeSwitch /></Row>
         <AppearanceExtras />
+        <OfflineRow />
         <Row label="Timezone">
           <select className={field + " cursor-pointer"} aria-label="Timezone" value={tz}
             onChange={(e) => { setTz(e.target.value); setUserTz(e.target.value); api.putSettings({ timezone: e.target.value }).catch((er) => toast({ msg: errMsg(er) })); }}>
@@ -637,10 +643,16 @@ export function SettingsView({ density, setDensity, onTour, onSignedOut }: { den
 function DeleteAccount({ me, onDeleted }: { me: Me; onDeleted: () => void }) {
   const toast = useToast();
   const [asking, setAsking] = useState(false), [pw, setPw] = useState(""), [otp, setOtp] = useState(""), [name, setName] = useState(""), [busy, setBusy] = useState(false);
+  const [unsent, setUnsent] = useState(0);
+  useEffect(() => { const a = loadAccount(); if (a) listFor(a).then((l) => setUnsent(l.length), () => {}); }, []);
   const ready = !!pw && name === me.username && (!me.totp_enabled || !!otp.trim());
   const go = async () => {
     setBusy(true);
-    try { await api.deleteAccount(pw, name, otp); onDeleted(); }
+    try {
+      await api.deleteAccount(pw, name, otp);
+      const a = loadAccount(); if (a) await removeAllFor(a).catch(() => {}); // the deleted account's unsent captures go too
+      onDeleted();
+    }
     catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }
   };
   return (
@@ -649,6 +661,7 @@ function DeleteAccount({ me, onDeleted }: { me: Me; onDeleted: () => void }) {
         {asking && (
           <div className="p-3 text-[14px]" role="alertdialog" aria-label="Delete account">
             <p><button type="button" className="underline" onClick={() => document.getElementById("your-data")?.scrollIntoView({ behavior: "smooth" })}>Download my library first</button> (see Your data above); you cannot get it back afterwards.</p>
+            {unsent > 0 && <p className="mt-2 font-medium">{unsent} unsent capture{unsent > 1 ? "s" : ""} saved on this device will be deleted too.</p>}
             <p className="mt-2">Deleting is immediate and permanent. All your items, Trash, media files, reminders, integrations, and email/Telegram/Slack connections are removed. Older server backups keep your data until those backups are removed.</p>
           </div>
         )}
@@ -688,6 +701,18 @@ function PushRow() {
   return (
     <Row label="Lock-screen alerts" hint={ok ? "Reminders show as “You have a reminder”, with no details" : "Needs HTTPS (or localhost). See Help."}>
       <button className="btn" disabled={!ok || busy} onClick={toggle}>{on ? "Turn off on this device" : "Enable push"}</button>
+    </Row>
+  );
+}
+
+function OfflineRow() {
+  const [sw, setSw] = useState(false);
+  useEffect(() => { if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistration("/sw.js").then((r) => setSw(!!r), () => {}); }, []);
+  const ok = window.isSecureContext && "serviceWorker" in navigator;
+  return (
+    <Row label="Offline capture" hint={ok ? (sw ? "Elestash can reopen offline on this device" : "Reload once to enable reopening offline")
+      : "Plain HTTP: captures are saved only while this tab stays open. Reopening offline needs HTTPS or localhost."}>
+      <span className="text-sm text-mute">{ok ? "Notes and photos" : "Open tabs only"}</span>
     </Row>
   );
 }
