@@ -65,6 +65,8 @@ export const api = {
   logout: () => req("POST", "/api/v1/auth/logout"),
   me: () => get<Me>("/api/v1/auth/me"),
   updateStatus: () => get<UpdateInfo>("/api/v1/update"), // administrator only; cached server-side, never triggers a fetch
+  exportLibrary: (password: string, include_trash: boolean) => req<{ download_url: string; filename: string; missing_files: { filename: string }[] }>("POST", "/api/v1/export", { password, include_trash }),
+  logoutAll: (disconnect_integrations: boolean) => req("POST", "/api/v1/auth/logout-all", { disconnect_integrations }),
   changePassword: (current_password: string, new_password: string) => req("POST", "/api/v1/auth/password", { current_password, new_password }),
   users: () => get<{ users: UserRow[] }>("/api/v1/users").then((r) => r.users),
   createUser: (username: string, password: string) => req<UserRow>("POST", "/api/v1/users", { username, password }),

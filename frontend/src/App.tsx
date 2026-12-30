@@ -46,10 +46,10 @@ export function App() {
   useEffect(() => { boot(); const f = () => setPhase("login"); window.addEventListener("unauth", f); return () => window.removeEventListener("unauth", f); }, [boot]);
   if (phase === "loading") return null;
   if (phase === "setup" || phase === "login") return <Auth setup={phase === "setup"} onDone={boot} />;
-  return <Shell onLogout={() => api.logout().finally(() => setPhase("login"))} />;
+  return <Shell onLogout={() => api.logout().finally(() => setPhase("login"))} onSignedOut={() => setPhase("login")} />;
 }
 
-function Shell({ onLogout }: { onLogout: () => void }) {
+function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: () => void }) {
   const toast = useToast(), desktop = useDesktop();
   const [view, setView] = useState<View>("all"), [sel, setSel] = useState<string[]>([]), [match, setMatch] = useState<"any" | "all">("any"), [multi, setMulti] = useState(false), [showHidden, setShowHidden] = useState(false), [kind, setKind] = useState(""), [source, setSource] = useState(""), [start, setStart] = useState(""), [end, setEnd] = useState("");
   const [q, setQ] = useState(""), [dq, setDq] = useState(""), [sort, setSort] = useLocal<"new" | "old">("sort", "new");
@@ -326,7 +326,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             {!isFeed && <h1 className="hidden text-3xl font-semibold lg:block">{title}</h1>}
             {view === "reminders" && <RemindersView onOpen={setOpen} onCount={setRemCount} />}
             {view === "ask" && <AskView goSettings={() => go("settings")} onOpen={setOpen} density={density} />}
-            {view === "settings" && <SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} />}
+            {view === "settings" && <SettingsView density={density} setDensity={setDensity} onTour={() => setTour(true)} onSignedOut={onSignedOut} />}
             {view === "help" && <HelpView onTour={() => setTour(true)} />}
             {isFeed && (
               <>

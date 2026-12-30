@@ -276,7 +276,35 @@ function Tokens() {
   );
 }
 
-function Account({ me }: { me: Me }) {
+function SignOutEverywhere({ onSignedOut }: { onSignedOut: () => void }) {
+  const toast = useToast();
+  const [asking, setAsking] = useState(false), [integ, setInteg] = useState(false), [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await api.logoutAll(integ); onSignedOut(); }
+    catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }
+  };
+  return (
+    <>
+      {asking && (
+        <div className="p-3 text-[14px]" role="alertdialog" aria-label="Sign out everywhere">
+          <p>This signs out every web browser and device, including this one. You will need to sign in again.</p>
+          <label className="mt-3 flex cursor-pointer items-start gap-2">
+            <input type="checkbox" className="mt-0.5 h-5 w-5" checked={integ} onChange={(e) => setInteg(e.target.checked)} />
+            <span>Also disconnect API tokens, browser extensions, and push notifications</span>
+          </label>
+          <p className="mt-1 text-mute">Unchecked, those connections stay active. Email, Telegram, and Slack saving connections are only removed by deleting your account.</p>
+        </div>
+      )}
+      <div className="flex flex-wrap justify-end gap-2 p-3">
+        {asking && <button className="btn" disabled={busy} onClick={() => { setAsking(false); setInteg(false); }}>Cancel</button>}
+        <button className="btn" disabled={busy} onClick={asking ? go : () => setAsking(true)}>{busy ? "Signing out…" : asking ? "Sign out everywhere now" : "Sign out everywhere"}</button>
+      </div>
+    </>
+  );
+}
+
+function Account({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const toast = useToast();
   const [cur, setCur] = useState(""), [pw, setPw] = useState(""), [pw2, setPw2] = useState(""), [busy, setBusy] = useState(false);
   const save = async () => {
@@ -298,6 +326,38 @@ function Account({ me }: { me: Me }) {
       {pwField("New password", pw, setPw, "new-password")}
       {pwField("Confirm new", pw2, setPw2, "new-password")}
       <div className="flex justify-end p-3"><button className="btn btn-primary" disabled={busy || !cur || !pw} onClick={save}>Change password</button></div>
+      <SignOutEverywhere onSignedOut={onSignedOut} />
+    </Group>
+  );
+}
+
+function YourData() {
+  const toast = useToast();
+  const [trash, setTrash] = useState(false), [asking, setAsking] = useState(false), [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.exportLibrary(pw, trash);
+      setPw(""); setAsking(false);
+      const a = document.createElement("a"); // the browser streams the ZIP to disk; nothing is buffered in JS
+      a.href = r.download_url; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+      toast({ msg: r.missing_files.length ? `Download started. ${r.missing_files.length} file(s) were missing on the server: ${r.missing_files.map((f) => f.filename).join(", ")}` : "Download started" });
+    } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  return (
+    <Group title="Your data" footer="A ZIP with all your items, notes as Markdown, and original files. It is private to you; keep it safe. Archived and Local only items are included.">
+      <Row label="Include Trash"><input type="checkbox" className="h-5 w-5 cursor-pointer" aria-label="Include Trash" checked={trash} onChange={(e) => setTrash(e.target.checked)} /></Row>
+      {asking && (
+        <Row label="Current password">
+          <input className={field} type="password" autoComplete="current-password" aria-label="Current password for export" autoFocus value={pw}
+            onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && !busy && go()} />
+        </Row>
+      )}
+      <div className="flex flex-wrap justify-end gap-2 p-3">
+        {asking && <button className="btn" disabled={busy} onClick={() => { setAsking(false); setPw(""); }}>Cancel</button>}
+        <button className="btn btn-primary" disabled={busy || (asking && !pw)} onClick={asking ? go : () => setAsking(true)}>{busy ? "Preparing…" : "Download my library"}</button>
+      </div>
     </Group>
   );
 }
@@ -404,7 +464,7 @@ function AppearanceExtras() {
   </>);
 }
 
-export function SettingsView({ density, setDensity, onTour }: { density: string; setDensity: (d: string) => void; onTour: () => void }) {
+export function SettingsView({ density, setDensity, onTour, onSignedOut }: { density: string; setDensity: (d: string) => void; onTour: () => void; onSignedOut: () => void }) {
   const toast = useToast();
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
   const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
@@ -467,7 +527,8 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         </>}
       </Group>
       <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
-      {me && <Account me={me} />}
+      {me && <Account me={me} onSignedOut={onSignedOut} />}
+      <YourData />
       {me && <ChatAccounts enabled={chat} />}
       <BrowserExtension />
       <Tokens />

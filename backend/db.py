@@ -449,6 +449,15 @@ class Repo:
             self.x("DELETE FROM sessions WHERE user_id=?", uid)
             self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
 
+    def logout_all(self, uid, integrations: bool):
+        """End every web session; optionally also revoke API tokens and drop pairing codes and push subscriptions."""
+        with self.tx():
+            self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            if integrations:
+                self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
+                for t in ("extension_pairing_codes", "push_subscriptions"):
+                    self.x(f"DELETE FROM {t} WHERE user_id=?", uid)
+
     def set_disabled(self, uid, disabled: bool):
         with self.tx():
             self.x("UPDATE users SET disabled=? WHERE id=?", int(disabled), uid)

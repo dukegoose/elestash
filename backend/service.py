@@ -2,6 +2,7 @@
 import json
 import re
 import secrets
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from dataclasses import dataclass, field
@@ -44,6 +45,9 @@ class AppState:
     setup_code: str | None = None  # in memory only; set while no administrator exists
     setup_code_generated: bool = False
     latest_version: str | None = None  # cached result of the daily update check
+    export_lock: Any = field(default_factory=threading.Lock)
+    exports: dict = field(default_factory=dict)  # prepared ZIPs by download id
+    export_active: set = field(default_factory=set)  # user ids with an export being built
 
     def unlink(self, names):
         for name in names:

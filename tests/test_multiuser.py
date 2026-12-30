@@ -83,7 +83,7 @@ BY_ID = {
 # list/create endpoints with no foreign id: covered by the content tests below
 OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /api/v1/push/subscriptions", "DELETE /api/v1/push/subscriptions/{sid}", "GET /api/v1/items", "POST /api/v1/items", "POST /api/v1/capture", "GET /api/v1/tags", "POST /api/v1/tags",
             "GET /api/v1/reminders", "POST /api/v1/reminders", "POST /api/v1/ai/ask", "GET /api/v1/settings", "PUT /api/v1/settings",
-            "GET /api/v1/auth/me", "POST /api/v1/auth/password", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
+            "GET /api/v1/auth/me", "POST /api/v1/auth/password", "POST /api/v1/auth/logout-all", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
             # chat linking: session-only, covered by tests/test_pairing.py
             "GET /api/v1/settings/linked-accounts", "POST /api/v1/settings/pairing-code",
             "POST /api/v1/settings/extension-pairing-code", "GET /api/v1/extension/connection", "DELETE /api/v1/extension/connection", "GET /api/v1/extension/tags", "POST /api/v1/extension/capture",
@@ -91,6 +91,8 @@ OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /a
             # batch B: cross-user cases are in tests/test_batch_b.py
             "POST /api/v1/items/bulk", "POST /api/v1/items/bulk/undo", "POST /api/v1/items/link", "POST /api/v1/items/reorder", "GET /api/v1/items/{iid}/related",
             "DELETE /api/v1/items/{iid}/related/{other}", "GET /api/v1/pages", "POST /api/v1/pages", "PATCH /api/v1/pages/{pid}",
+            # export: session-only, own library only; cross-user cases in tests/test_export.py
+            "POST /api/v1/export", "GET /api/v1/export/{download_id}",
             "DELETE /api/v1/pages/{pid}", "PUT /api/v1/pages/{pid}/items/{iid}", "DELETE /api/v1/pages/{pid}/items/{iid}"}
 
 

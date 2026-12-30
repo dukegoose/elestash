@@ -100,6 +100,20 @@ def logout(request: Request, resp: Response, state: AppState = Depends(get_state
     return {"ok": True}
 
 
+class LogoutAll(BaseModel):
+    disconnect_integrations: bool = False
+
+
+@router.post("/logout-all")
+def logout_all(request: Request, resp: Response, body: LogoutAll = LogoutAll(), p: Principal = Depends(session_user),
+               state: AppState = Depends(get_state)):
+    check_origin(request)
+    state.repo.logout_all(p.user_id, body.disconnect_integrations)
+    resp.delete_cookie(security.SESSION_COOKIE, path="/")
+    resp.delete_cookie(security.LEGACY_SESSION_COOKIE, path="/")
+    return {"ok": True, "disconnected_integrations": body.disconnect_integrations}
+
+
 @router.get("/me")
 def me(p: Principal = Depends(principal), state: AppState = Depends(get_state)):
     return {**state.repo.get_user(p.user_id), "scopes": sorted(p.scopes), "via": p.via,

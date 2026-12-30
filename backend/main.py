@@ -15,7 +15,7 @@ from .connectors.telegram_bot import TelegramConnector
 from .db import Repo
 from .media import Transcriber
 from .reminders import scheduler_loop
-from .routes import ai, auth, extension, health, items, push, reminders, settings, tags, updates, users
+from .routes import ai, auth, export, extension, health, items, push, reminders, settings, tags, updates, users
 from .search import Embedder
 from .service import PAIR_ALPHABET, AppState
 from .updates import update_loop
@@ -49,6 +49,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                      transcriber=transcriber or Transcriber(cfg.whisper_model, cfg.model_dir / "whisper"),
                      fernet=security.make_fernet(cfg.secret_key))
     state.worker = None
+    export.clean_exports_dir(cfg)
     if state.repo.user_count() == 0:  # existing installs get no code
         if cfg.setup_code:
             if not 12 <= len(cfg.setup_code) <= 256:
@@ -91,7 +92,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                   redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
     app.add_middleware(SecurityHeaders)
-    for m in (health, auth, extension, users, items, tags, reminders, settings, ai, push, updates):
+    for m in (health, auth, export, extension, users, items, tags, reminders, settings, ai, push, updates):
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():
