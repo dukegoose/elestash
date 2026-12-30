@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.3-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.4-596852.svg)](#changelog)
 
-**Current version:** `0.6.3` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
+**Current version:** `0.6.4` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -192,7 +192,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.6.3", "extension_api_version": 1}
+{"status": "ok", "version": "0.6.4", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -608,6 +608,11 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.6.4 - 2026-12-30
+
+- **Fix: image text lost on photos of a page on a dark background:** When you photograph a light page on a dark surface, such as a recipe card on a counter, Elestash now keeps the beginning of each line when it reads the text. The stored photo is not changed. See [Search and content processing](#search-and-content-processing).
+- **One-time refresh of existing image text:** After upgrading, Elestash reads existing photos of this kind again in the background and updates search. The previous text stays if the new reading fails or finds nothing. See [Upgrading](#upgrading).
 
 ### 0.6.3 - 2026-12-30
 
