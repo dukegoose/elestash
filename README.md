@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.0-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.1-596852.svg)](#changelog)
 
-**Current version:** `0.6.0` (pre-1.0) · **Browser extension:** `0.10.0` · [What's new](#changelog)
+**Current version:** `0.6.1` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -192,7 +192,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.6.0", "extension_api_version": 1}
+{"status": "ok", "version": "0.6.1", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -416,7 +416,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_PDF_PREVIEWS` | `true` | Render a first-page preview of PDFs for cards. `false` turns it off. |
 | `ELESTASH_OCR_LANGS` | `eng` | Tesseract language codes, for example `eng+deu`. Only English data is bundled; other languages need their Tesseract language data installed. Unavailable languages are reported at startup. |
 | `ELESTASH_OCR_BACKFILL` | `true` | After an upgrade, recognize text and render previews for existing images and PDFs, newest first, one at a time. `false` processes only new uploads. |
-| `ELESTASH_COOKIE_SECURE` | `false` | Mark session cookies `Secure`. Set `true` once you serve Elestash over HTTPS. |
+| `ELESTASH_COOKIE_SECURE` | `false` | Always mark session cookies `Secure` and send HSTS. HTTPS requests (or `X-Forwarded-Proto: https` from a trusted proxy) enable both automatically. |
 | `ELESTASH_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges of your reverse proxy. Empty ignores forwarded headers completely. An invalid value stops startup. |
 | `ELESTASH_CLIENT_IP_HEADER` | `x-forwarded-for` | Header that carries the real client address: `x-forwarded-for` (read from the right, skipping trusted proxies) or `cf-connecting-ip`. Read only for requests from a trusted proxy. |
 | `ELESTASH_ENABLE_API_DOCS` | `false` | Serve the interactive API docs at `/api/docs` and `/api/openapi.json`. |
@@ -563,7 +563,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Uploads restricted by extension, MIME type and size, stored under random UUID names, and served with `nosniff`.
 - Forwarded headers are ignored unless the request comes from a configured trusted proxy. API docs are off by default.
 
-**Known limits**: login rate limiting is per-process memory (it resets on restart). All `yt-dlp` traffic is forced through a loopback-only filtering proxy inside the app (public IPs only, ports 80/443, connection pinned to the validated IP, video hosts only), but that proxy trusts DNS answers the same way the link-preview guard does, so for defence in depth keep the container off networks with sensitive internal services. Cookies are not marked `Secure` until you set `ELESTASH_COOKIE_SECURE=true`.
+**Known limits**: login rate limiting is per-process memory (it resets on restart). All `yt-dlp` traffic is forced through a loopback-only filtering proxy inside the app (public IPs only, ports 80/443, connection pinned to the validated IP, video hosts only), but that proxy trusts DNS answers the same way the link-preview guard does, so for defence in depth keep the container off networks with sensitive internal services. Cookies are marked `Secure` and HSTS is sent automatically on HTTPS requests (including `X-Forwarded-Proto: https` from a trusted proxy) or whenever `ELESTASH_COOKIE_SECURE=true`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -597,6 +597,20 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.6.1 - 2026-12-29
+
+**Security & hardening**
+- Enforced upload body size limits on chunked requests via pure-ASGI middleware, and automatically set `Secure` session cookies and HSTS on HTTPS requests (including behind trusted proxies).
+- Hardened login rate limiting (Argon2 concurrency cap, race-free counting, IPv6 `/64` keys), redacted Telegram bot tokens from error logs, and rate-limited `/api/v1/ai/ask`.
+- Hardened Docker Compose files (`init: true`, `cap_drop: [ALL]`, `no-new-privileges`) and pinned all CI actions to commit SHAs.
+
+**Performance & reliability**
+- Incremental LRU embedding cache safe across model dimension changes, lock-free password hashing, streaming file idempotency hashes, deterministic IPv4-first SSRF fetch fallback with a total deadline, and bounded search queries.
+- Smart item-only polling, lazy-loaded secondary views, non-blocking service-worker precaching, and atomic offline-queue updates in the PWA.
+
+**Browser extension 0.10.1**
+- Disconnect clears drafts and last-capture metadata; account-mismatch reconnects revoke the unused token; atomic queue updates, chained forced retries, and clean release version names.
 
 ### 0.6.0 - 2026-12-29
 

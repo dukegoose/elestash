@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.6.0` (see `pyproject.toml`). The browser extension has its own version, `0.10.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.6.1` (see `pyproject.toml`). The browser extension has its own version, `0.10.1`.
 
 ## Unreleased
+
+## 0.6.1 - 2026-12-29
+
+- **Backend security**: replaced `BaseHTTPMiddleware` with a pure-ASGI security-headers and request-body size limit middleware (enforcing `max_upload_mb + 5` MiB on chunked uploads too); auto-enabled `Secure` session cookies and HSTS on HTTPS requests (direct or via trusted-proxy `X-Forwarded-Proto`); capped concurrent Argon2id password verifications, closed login rate-limit races, normalized IPv6 rate-limit keys to `/64`, and preserved active lockouts during eviction; redacted Telegram bot tokens from error logs; added per-user rate limiting (20 / 5 min) and a 60 s timeout on `/api/v1/ai/ask`.
+- **Backend performance & reliability**: incremental in-place embedding cache updates with a 16-user LRU cap and mixed-dimension safety when `ELESTASH_EMBED_MODEL` changes; moved password hashing out of `repo.lock` and streamed idempotency SHA-256 in 1 MiB chunks; deterministic IPv4-first multi-IP fallback and total transfer deadline in `safe_fetch`/`safe_post`; bounded search query length (500 chars) and FTS5 prefix tokens (16); daily digests are marked sent only after at least one delivery channel succeeds.
+- **Frontend PWA**: smart 4 s polling for pending/processing items only; `React.lazy` code splitting for secondary views, O(1) `Set` selection lookup, and CSS `content-visibility` on feed cards; `safeHref` applied to card links; atomic IndexedDB updates preventing resurrect-on-delete races, fast `count()` check, HTTP 408/425 transient retry, non-blocking service-worker precaching, and Lightbox accessibility/Escape fixes.
+- **Browser extension 0.10.1**: disconnecting now clears saved drafts and `lastCapture`; account-mismatch reconnects best-effort revoke the newly minted token; atomic queue failure updates and chained forced flushes; release builds omit the `-dev` version suffix.
+- **Docker & CI**: pinned all GitHub Actions to full commit SHAs with concurrency and timeouts; split the extension release workflow into read-only build and write-scoped publish jobs with sanitized manual-upload inputs; added `init: true`, `cap_drop: [ALL]`, and `security_opt: [no-new-privileges:true]` to Docker Compose files.
 
 ## 0.6.0 - 2026-12-29
 
