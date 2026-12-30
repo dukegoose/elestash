@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -147,6 +147,12 @@ CREATE INDEX IF NOT EXISTS idx_items_expires_at ON items(expires_at) WHERE expir
 SCHEMA_V14 = """
 CREATE TABLE IF NOT EXISTS asset_processing(asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
   ocr_status TEXT, ocr_text TEXT, ocr_error TEXT, preview_status TEXT, preview_filename TEXT, preview_error TEXT, updated_at TEXT);
+"""
+# v15 = idempotent web capture. item_id goes NULL (not deleted) with its item, so a replay never recreates it.
+SCHEMA_V15 = """
+CREATE TABLE IF NOT EXISTS web_captures(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, capture_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL, item_id INTEGER REFERENCES items(id) ON DELETE SET NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, capture_key));
 """
 # v13 = two-factor sign-in. user ids are INTEGER (as users.id), so the FKs are too.
 SCHEMA_V13 = """
@@ -338,6 +344,8 @@ class Repo:
                 for st in _stmts(SCHEMA_V13):
                     c.execute(st)
                 for st in _stmts(SCHEMA_V14):
+                    c.execute(st)
+                for st in _stmts(SCHEMA_V15):
                     c.execute(st)
                 c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

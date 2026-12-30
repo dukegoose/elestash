@@ -17,7 +17,7 @@ export type TagInfo = { id: number; name: string; color: string; count: number; 
 export type Reminder = { id: number; item_id: number | null; title: string; due_at: string; status: string; recurrence?: string | null; time_defaulted?: boolean };
 export type TokenInfo = { id: number; name: string; scopes: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at?: string | null };
 export type Mappings = { telegram: string[]; email: string[] };
-export type Me = { id: number; username: string; is_admin: boolean; totp_enabled: boolean; mappings: Mappings };
+export type Me = { id: number; username: string; is_admin: boolean; totp_enabled: boolean; mappings: Mappings; server_instance_id?: string | null; offline_capture?: boolean };
 export type UserRow = { id: number; username: string; is_admin: boolean; totp_enabled: boolean; disabled: boolean; created_at: string; mappings: Mappings };
 export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
@@ -31,11 +31,11 @@ export class ApiError extends Error {
   constructor(public status: number, msg: string) { super(msg); }
 }
 
-async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
   const isForm = body instanceof FormData;
   const r = await fetch(path, {
     method, credentials: "same-origin", signal,
-    headers: body !== undefined && !isForm ? { "Content-Type": "application/json" } : undefined,
+    headers: body !== undefined && !isForm ? { "Content-Type": "application/json", ...headers } : headers,
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
   if (!r.ok) {
@@ -95,7 +95,7 @@ export const api = {
   items: (f: Filter, q: string, limit = 50, offset = 0, signal?: AbortSignal) =>
     get<{ items: Item[] }>("/api/v1/items" + qs({ ...f, q, limit, offset }), signal).then((r) => r.items),
   item: (id: number) => get<Item>(`/api/v1/items/${id}`),
-  capture: (fd: FormData) => req<Item>("POST", "/api/v1/capture", fd),
+  capture: (fd: FormData, headers?: Record<string, string>) => req<Item>("POST", "/api/v1/capture", fd, undefined, headers),
   patch: (id: number, b: Partial<Pick<Item, "title" | "body" | "pinned" | "done" | "archived" | "local_only">> & { tags?: string[]; color?: string; color_target?: string; expires_at?: string | null }) =>
     req<Item>("PATCH", `/api/v1/items/${id}`, b),
   trash: (id: number) => req("DELETE", `/api/v1/items/${id}`),

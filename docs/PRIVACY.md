@@ -38,6 +38,11 @@ Stored on your device only: server address, token, username, preferences, cached
 
 The extension's source is public: https://github.com/dukegoose/elestash (folder `extension/`). Questions: open an issue in that repository.
 
+## Offline capture in the Elestash web app
+- **Queued captures**: if the server cannot be reached, a note or photo you stash is kept in this browser's IndexedDB (text, photos, time, Local only and expiration choices, your user ID and the server ID). It is **not encrypted** and stays until Elestash confirms receipt, you delete it, or you choose **Delete unsent captures and sign out**. **Keep on this device** leaves it in the browser, hidden until the same user signs in again. It is deleted when you delete your account on this device. Anyone with access to the browser profile may be able to read it.
+- **Last account**: the web app remembers your user ID, username, server ID and whether offline capture is supported in `localStorage`, to open a limited capture screen offline. Signing out removes it.
+- **Service worker**: on HTTPS or localhost it caches only the public app shell (entry page, scripts, styles, manifest, icons). It never caches `/api`, media files or your library, and it sends nothing anywhere.
+
 ## Your data on your Elestash server
 These points concern the Elestash server itself, which you or your administrator run; the developers still receive nothing.
 - **Export**: any user can download their whole library (items, notes as Markdown, original files, reminders, preferences) as a ZIP. It needs a browser session and the password (plus a two-factor code if enabled). The ZIP is built in a private temporary folder, downloadable once and deleted after 10 minutes or at server start. It contains no passwords, sessions, tokens or connector secrets.

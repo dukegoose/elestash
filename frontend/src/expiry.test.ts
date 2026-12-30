@@ -27,3 +27,10 @@ test("final 24 hours", () => {
   assert.ok(expiresSoon("2030-01-01T23:00:00+00:00", now));
   assert.ok(!expiresSoon("2030-01-02T01:00:00+00:00", now));
 });
+
+test("dayEnd is the start of the next day in the zone", async () => {
+  const { dayEnd } = await import("./expiry.ts");
+  assert.equal(dayEnd("2030-01-10", "UTC"), "2030-01-11T00:00:00.000Z");
+  assert.equal(dayEnd("2030-01-10", "America/New_York"), "2030-01-11T05:00:00.000Z");
+  assert.equal(dayEnd("2030-07-10", "Europe/Paris"), "2030-07-10T22:00:00.000Z");
+});

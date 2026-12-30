@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X, ArrowUp } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Archive, CircleHelp, Bell, CheckSquare, Folder, Eye, EyeOff, ListChecks, FileSearch, Inbox, LogOut, CloudOff, Pencil, Pin, Plus, Search, Settings, Sparkles, Tag as TagIcon, Trash2, Upload, X, ArrowUp } from "lucide-react";
 import { api, type Filter, type Item, type PageInfo, type TagInfo } from "./api";
 import { Auth } from "./Auth";
 import { BoardView, CalendarView, FlexView, LayoutSwitch, usePullRefresh, type Layout } from "./Layouts";
@@ -14,6 +14,9 @@ import { HelpView, PrintButton, Tour } from "./Extras";
 import { fetchAll } from "./fetchAll";
 import { openChangelog, pending, pollUpdate, updateLabel, updateLines, type UpdateInfo } from "./updateNotice";
 import { AskView, RemindersView, SettingsView } from "./Views";
+import { clearAccount, loadAccount, onPing, rememberAccount, signOutGen, unreachable, type Acct } from "./offlineQueue";
+import { guardSignOut, useQueue } from "./offlineSync";
+import { UnsentDialog, WaitingPanel, WaitingPill } from "./Waiting";
 
 type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
 const NAV: [View, string, typeof Inbox][] = [
@@ -35,18 +38,66 @@ const useDesktop = () => {
 };
 
 export function App() {
-  const [phase, setPhase] = useState<"loading" | "setup" | "login" | "app">("loading");
+  const toast = useToast();
+  const [phase, setPhase] = useState<"loading" | "setup" | "login" | "app" | "offline">("loading");
   const boot = useCallback(async () => {
+    const g = signOutGen();
     try {
       if ((await api.setupStatus()).setup_required) return setPhase("setup");
-      await api.me();
+      const m = await api.me();
+      if (g !== signOutGen()) return setPhase("login"); // signed out (here or in another tab) while this was in flight
+      rememberAccount(m, g);
       setPhase("app");
-    } catch { setPhase("login"); }
+    } catch (e) { setPhase(unreachable(e) && loadAccount() ? "offline" : "login"); } // a 401 is not "offline"
   }, []);
-  useEffect(() => { boot(); const f = () => setPhase("login"); window.addEventListener("unauth", f); return () => window.removeEventListener("unauth", f); }, [boot]);
-  if (phase === "loading") return null;
-  if (phase === "setup" || phase === "login") return <Auth setup={phase === "setup"} onDone={boot} />;
-  return <Shell onLogout={() => api.logout().finally(() => setPhase("login"))} onSignedOut={() => setPhase("login")} />;
+  useEffect(() => {
+    boot();
+    const f = () => setPhase("login"), off = onPing((p) => p === "signout" && setPhase("login"));
+    window.addEventListener("unauth", f);
+    return () => { window.removeEventListener("unauth", f); off(); };
+  }, [boot]);
+  useEffect(() => { // while offline, come back as soon as the browser or a poll says the server is reachable
+    if (phase !== "offline") return;
+    const t = setInterval(boot, 15000);
+    window.addEventListener("online", boot);
+    return () => { clearInterval(t); window.removeEventListener("online", boot); };
+  }, [phase, boot]);
+  const signOut = async () => {
+    if (!(await guardSignOut(loadAccount()))) return;
+    let confirmed = true;
+    try { await api.logout(); } catch (e) { confirmed = !unreachable(e); }
+    clearAccount(); setPhase("login");
+    if (!confirmed) toast({ msg: "Signed out on this device. Elestash could not be reached to confirm, so the server session may still be active." });
+  };
+  const signedOut = () => { clearAccount(); setPhase("login"); };
+  return (
+    <>
+      <UnsentDialog />
+      {phase === "loading" ? null
+        : phase === "setup" || phase === "login" ? <Auth setup={phase === "setup"} onDone={boot} />
+        : phase === "offline" ? <OfflineShell acct={loadAccount()!} onSignOut={signOut} onRetry={boot} />
+        : <Shell onLogout={signOut} onSignedOut={signedOut} />}
+    </>
+  );
+}
+
+function OfflineShell({ acct, onSignOut, onRetry }: { acct: Acct; onSignOut: () => void; onRetry: () => void }) {
+  const q = useQueue(acct), [open, setOpen] = useState(false), composer = useRef<ComposerHandle>(null);
+  return (
+    <div className="mx-auto max-w-xl space-y-4 p-4 safe-t">
+      <div className="flex items-center gap-2"><Logo mark className="h-8" /><span className="flex-1 truncate text-sm text-mute">{acct.username}</span>
+        <WaitingPill count={q.items.length} onClick={() => setOpen(true)} />
+        <button className="btn" onClick={onSignOut}><LogOut size={15} />Sign out</button></div>
+      <div role="status" className="card flex items-center gap-3 p-3 text-[14px]">
+        <CloudOff size={18} className="shrink-0" />
+        <span className="flex-1">Offline. Captures are saved on this device and will send when Elestash is reachable.</span>
+        <button className="btn" onClick={onRetry}>Try again</button>
+      </div>
+      <Composer ref={composer} onCaptured={q.refresh} />
+      {q.items.length === 0 && <p className="text-sm text-mute">Nothing waiting to send.</p>}
+      {open && <WaitingPanel items={q.items} busy={q.busy} onRetry={() => q.retry(true)} onCopy={(t) => composer.current?.prefill(t)} onClose={() => setOpen(false)} />}
+    </div>
+  );
 }
 
 function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: () => void }) {
@@ -79,6 +130,8 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   }, [tip]);
   const showTip = () => { const b = updBtn.current; if (b) setArrow(Math.max(10, Math.min(195, b.offsetLeft + b.offsetWidth / 2 - 17))); setTip(true); };
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
+  const acct = useMemo(loadAccount, []), wq = useQueue(acct), [waitOpen, setWaitOpen] = useState(false), waited = useRef(0);
+  const copyToComposer = (t: string) => (desktop ? composer.current?.prefill(t) : (setSheet(true), setTimeout(() => composer.current?.prefill(t), 50)));
 
   const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
 
@@ -125,6 +178,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
     history.replaceState(null, "", u.pathname + u.search + u.hash);
   }, []);
   useEffect(() => { setLoading(true); setItems([]); count.current = 0; load(); }, [load]);
+  useEffect(() => { if (wq.items.length < waited.current) load(); waited.current = wq.items.length; }, [wq.items.length]); // queued captures just arrived on the server
   // Poll while the worker is still transcribing / fetching.
   const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");
   useEffect(() => { if (!busy) return; const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [busy, load]);
@@ -287,6 +341,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2.5 lg:px-6">
             <button type="button" aria-label="Go to main view" onClick={home} className="shrink-0 logo-home cursor-pointer lg:hidden"><Logo mark className="h-8" /></button>
             {isFeed ? searchBar : <h1 className="flex-1 truncate px-1 text-xl font-semibold lg:text-2xl">{title}</h1>}
+            <WaitingPill count={wq.items.length} onClick={() => setWaitOpen(true)} />
             <button className="icon-btn !h-11 !w-11 lg:hidden" aria-label="Ask Your Library" onClick={() => go("ask")}><Sparkles size={20} /></button>
             <div className="hidden lg:block"><ThemeSwitch compact /></div>
           </div>
@@ -387,6 +442,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
         </nav>
       </div>
 
+      {waitOpen && <WaitingPanel items={wq.items} busy={wq.busy} onRetry={() => wq.retry(true)} onCopy={copyToComposer} onClose={() => setWaitOpen(false)} />}
       {/* Mobile capture sheet */}
       {sheet && !desktop && (
         <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label="Capture">

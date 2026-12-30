@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Offline capture in the web app and PWA**: notes and photos stashed while Elestash is unreachable are saved in this browser (up to 100 captures or 50 MB), then sent automatically when the server returns: on open, return to the tab, `online`, with backoff, or **Retry now**. A **N waiting** pill opens a **Waiting to send** panel. Reminders, voice memos and non-image files stay online-only. Expired captures can keep no expiration, get a new one or be discarded; rejected or over-90-day captures can be copied or deleted. Sign-out (and Sign out everywhere) offers to keep or delete unsent captures; account deletion removes them. Waiting captures are stored unencrypted in the browser. See [PRIVACY](docs/PRIVACY.md).
+- **Reopen offline (HTTPS or localhost)**: `sw.js` now caches the public app shell only (never API, media or library data), keeps push notifications, and updates without `skipWaiting` or `clients.claim`. If the server is unreachable and a user was signed in, a limited capture screen opens. Plain HTTP can only queue in an already open tab. Settings → General shows which applies.
+- **API**: `Idempotency-Key` on `POST /api/v1/capture` and `/api/v1/items` (replay returns the original item; 409 if the content differs; kept 90 days), `X-Elestash-User-Id` / `X-Elestash-Instance-Id` checks, and `server_instance_id` / `offline_capture` on `GET /api/v1/auth/me`. Schema version 15 (`web_captures`).
 - **Fixed**: the composer's "Expires" button now has a rounded pill highlight that fully contains its label on hover, focus, and while the picker is open (desktop and mobile).
 
 ## 0.4.0 - 2026-12-29
