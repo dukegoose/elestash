@@ -76,6 +76,16 @@ Set `ELESTASH_CLIENT_IP_HEADER=cf-connecting-ip` and `ELESTASH_TRUSTED_PROXIES` 
 
 Service tokens expire (the default is one year). Create a new token or rotate the existing one in Cloudflare, make sure the Service Auth policy includes it, then on the extension's connected screen choose **Replace** and enter the new values. You do not need to pair again. If the new headers fail the connection test, the previous ones are kept. **Remove** deletes them.
 
+## Web app and PWA behind a proxy
+
+To install Elestash or reopen it offline, the proxy must:
+
+- Serve a valid HTTPS certificate.
+- Forward the whole origin at the root (`https://elestash.example.com/`). Hosting under a subpath is not supported.
+- Not cache `sw.js`, the entry page (`/`, `/index.html`) or the manifest at the proxy; Elestash sends the right cache headers.
+- Not redirect to a different host.
+- Not bypass Cloudflare Access for any path: sign in through it as usual. If its session expires, Elestash shows a notice with **Sign in again**; queued captures stay on the device.
+
 ## 4. Troubleshooting
 
 | Symptom | Check |

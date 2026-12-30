@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { themeColor } from "./themeColor";
 
 export const wantsWeekday = () => localStorage.getItem("weekday") === "1";
 export const ago = (iso: string) => {
@@ -66,6 +67,7 @@ export function paint() {
   el.classList.toggle("dark", dark);
   p ? el.setAttribute("data-palette", p) : el.removeAttribute("data-palette");
   el.setAttribute("data-font", getFont());
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor(p, dark));
 }
 export function applyTheme(t: Theme, keepPalette = false) {
   localStorage.setItem("theme", t);

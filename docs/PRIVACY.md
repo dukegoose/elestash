@@ -45,6 +45,11 @@ The extension's source is public: https://github.com/dukegoose/elestash (folder 
 - **Last account**: the web app remembers your user ID, username, server ID and whether offline capture is supported in `localStorage`, to open a limited capture screen offline. Signing out removes it.
 - **Service worker**: on HTTPS or localhost it caches only the public app shell (entry page, scripts, styles, manifest, icons). It never caches `/api`, media files or your library, and it sends nothing anywhere.
 
+## Installed web app
+- **Push on this device** is disconnected (server and browser) when you explicitly sign out, so the next user of the device gets no alerts.
+- **Cached app files** (the public shell) are cleared on sign-out and account deletion.
+- **Shared content** received through the share target is kept only in memory, never in localStorage or IndexedDB.
+
 ## Your data on your Elestash server
 These points concern the Elestash server itself, which you or your administrator run; the developers still receive nothing.
 - **Export**: any user can download their whole library (items, notes as Markdown, original files, reminders, preferences) as a ZIP. It needs a browser session and the password (plus a two-factor code if enabled). The ZIP is built in a private temporary folder, downloadable once and deleted after 10 minutes or at server start. It contains no passwords, sessions, tokens or connector secrets.
