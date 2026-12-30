@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 import uuid
 from collections import deque
@@ -32,11 +33,15 @@ def hash_password(pw: str) -> str:
     return _ph.hash(pw)
 
 
+_hash_slots = threading.BoundedSemaphore(4)  # each Argon2id hash holds 64 MiB
+
+
 def verify_password(h: str, pw: str) -> bool:
-    try:
-        return _ph.verify(h, pw)
-    except (VerificationError, InvalidHashError):
-        return False
+    with _hash_slots:
+        try:
+            return _ph.verify(h, pw)
+        except (VerificationError, InvalidHashError):
+            return False
 
 
 def new_token(prefix: str = "cap") -> str:
@@ -66,6 +71,15 @@ def origin_ok(method: str, headers, host: str) -> bool:
 
 
 # ---------- login rate limiter ----------
+def rate_limit_ip(ip: str) -> str:
+    """IPv6 clients rotate freely inside a /64, so limit the whole network."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else ip
+
+
 class RateLimiter:
     def __init__(self, max_fails: int = 5, window: int = 300):
         self.max, self.window = max_fails, window
@@ -89,9 +103,15 @@ class RateLimiter:
         self._prune(key)
         if key not in self._f:
             while len(self._f) >= self.max_keys:
-                del self._f[next(iter(self._f))]  # oldest-inserted key
+                # evict the oldest key that is not locked out, so rotating IPs cannot flush active lockouts
+                del self._f[next((k for k in self._f if len(self._f[k]) < self.max), next(iter(self._f)))]
             self._f[key] = deque()
         self._f[key].append(time.monotonic())
+
+    def refund(self, key: str):
+        """Undo one counted attempt (a successful login), leaving other attempts' count intact."""
+        if self._f.get(key):
+            self._f[key].pop()
 
     def reset(self, key: str):
         self._f.pop(key, None)
