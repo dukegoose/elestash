@@ -41,6 +41,12 @@ describe("header storage", () => {
     expect(await getHeaderRecord()).toBeNull();
     expect(await getConnection()).toBeNull();
   });
+  it("disconnect clears drafts and lastCapture", async () => {
+    mem.set("drafts", { a: 1 }); mem.set("lastCapture", { b: 2 });
+    await clearConnectionData();
+    expect(mem.has("drafts")).toBe(false);
+    expect(mem.has("lastCapture")).toBe(false);
+  });
   it("replace keeps old headers when the test or validation fails, and swaps them on success", async () => {
     await commitConnection(conn(A), rec(A));
     await expect(replaceHeaders(A, [{ name: "X-Gate", value: "v2" }], async () => { throw new Error("no"); })).rejects.toThrow();

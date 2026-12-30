@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
 defaults:
   run:
     working-directory: extension
@@ -32,9 +36,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "26"
           cache: npm
@@ -53,7 +57,7 @@ jobs:
               const m = JSON.parse(require("fs").readFileSync(`dist/${t}/manifest.json`));
               if (m.permissions.join() !== ok || m.host_permissions) { console.error(t, "manifest permissions changed"); process.exit(1); }
             }'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: extension-dev-zips
           path: extension/dist/*.zip
@@ -63,7 +67,7 @@ jobs:
       - run: npm run test:e2e
         env:
           ELESTASH_E2E_USE_DOCKER: "1"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: extension-e2e-shots
@@ -72,22 +76,21 @@ jobs:
             extension/playwright-report
           if-no-files-found: ignore
 
-  release:
-    # Tags must come from main: verified below.
+  release-build:
+    # Tags must come from main: verified below. Read-only token: build scripts never see write permissions.
     if: startsWith(github.ref, 'refs/tags/extension-v')
     needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Tag must be on main
         working-directory: .
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "26"
           cache: npm
@@ -101,7 +104,30 @@ jobs:
         run: |
           cp ../LICENSE dist/LICENSE
           cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-release
+          path: |
+            extension/dist/*.zip
+            extension/dist/SHA256SUMS.txt
+            extension/dist/LICENSE
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/extension-v')
+    needs: [ci, release-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: extension-release
+          path: extension/dist
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             extension/dist/*.zip
@@ -111,6 +137,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --verify-tag \
+            --repo "$GITHUB_REPOSITORY" \
             --notes "Browser extension ${GITHUB_REF_NAME#extension-v}. See CHANGELOG.md and docs/BROWSER_EXTENSION.md. Verify downloads against SHA256SUMS.txt." \
             dist/*.zip dist/SHA256SUMS.txt dist/LICENSE
 
@@ -120,6 +147,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment: extension-store-release
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -127,12 +155,17 @@ jobs:
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --dir zips --pattern '*.zip' --pattern SHA256SUMS.txt
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^extension-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid tag"; exit 1; }
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir zips --pattern '*.zip' --pattern SHA256SUMS.txt
       - name: Verify checksums
         working-directory: zips
         run: sha256sum -c SHA256SUMS.txt
       - name: Upload (stub)
         working-directory: .
+        env:
+          STORE: ${{ inputs.store }}
         run: |
-          echo "Would upload to ${{ inputs.store }}: chromium ZIP for chrome-web-store/edge-addons, firefox ZIP for firefox-amo."
+          echo "Would upload to $STORE: chromium ZIP for chrome-web-store/edge-addons, firefox ZIP for firefox-amo."
           echo "Store API credentials belong in this environment's secrets; nothing is uploaded by this stub."
