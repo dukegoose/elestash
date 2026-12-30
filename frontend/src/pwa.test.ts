@@ -39,7 +39,7 @@ test("theme color follows palette, then dark, then light", () => {
   assert.equal(themeColor("cream", false), "#F6F0E1");
 });
 
-import { installKind, isGatewayResponse, pushKind } from "./pwa.ts";
+import { updatePending, installKind, isGatewayResponse, pushKind } from "./pwa.ts";
 const ios = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1" };
 const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Version/17 Safari/605.1.15" };
 test("installKind", () => {
@@ -68,4 +68,11 @@ test("isGatewayResponse", () => {
   assert.ok(!isGatewayResponse({ ok: true, status: 200, contentType: "application/json" }));
   assert.ok(!isGatewayResponse({ ok: false, status: 401, contentType: "application/json" }));
   assert.ok(!isGatewayResponse({ ok: false, status: 500, contentType: "text/html" }));
+});
+
+test("update banner state", () => {
+  assert.equal(updatePending(true, true, false), true);
+  assert.equal(updatePending(true, false, false), false); // first install
+  assert.equal(updatePending(false, true, false), false);
+  assert.equal(updatePending(false, true, true), true); // activated by another tab
 });

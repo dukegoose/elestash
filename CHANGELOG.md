@@ -4,6 +4,7 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Fix: update notice stuck after Reload**: **Reload** on the "new version is ready" notice now always ends on the new version, even when another tab already took the update or the browser never signals the switch (it reloads after about 2.5 s). Other open tabs keep a working notice instead of a dead one, and **Check for updates** only says a new version is ready when one is actually waiting.
 - **Stash count and storage in Settings**: **Settings → Your data** now shows how many stashes you have (Archived included, Trash excluded) and about how much storage they use (original files, PDF previews, stored text and embeddings; Trash included, with its share shown). New `GET /api/v1/usage` endpoint (`read` scope, own data only, never cached). Display only: no quotas, no schema change.
 
 ## 0.6.1 - 2026-12-29
