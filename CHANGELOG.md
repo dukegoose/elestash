@@ -4,6 +4,9 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **PWA improvements**: Settings → General has **Install app** (Chrome/Edge button, numbered iPhone/iPad steps, Installed state, plain-HTTP note) and **Installed version** with **Check for updates**. Manifest shortcuts **Stash a note** and **Search**. A verified per-build app shell, cache headers, and a full-width notice when a new version is ready (**Reload** / **Later**, with an unsaved-changes warning; nothing reloads automatically). A marigold notice when a gateway sign-in (e.g. Cloudflare Access) has expired. Back navigation closes sheets and drawers, and asks before discarding a draft. Shared text waits for you in the composer. Clicking a reminder notification opens Reminders. Lock-screen alerts explain plain HTTP, iPhone/iPad browser tabs, blocked, unsupported and needs-enabling-again states.
+- **Push on sign-out**: signing out explicitly disconnects push for this device; cached app files and shared content are cleared on sign-out and account deletion.
+
 ## 0.5.0 - 2026-12-29
 
 - **Browser extension 0.10.0: remote access headers**: optional custom headers (up to 5, with a **Cloudflare Access** preset for `CF-Access-Client-Id` / `CF-Access-Client-Secret`) let the extension pass through an access gateway. HTTPS only, bound to the exact server origin, stored in extension `storage.local`, never in queued captures. **Replace** or **Remove** them on a connected extension without pairing again. New guide: [Remote access](docs/REMOTE_ACCESS.md) (Tailscale, Caddy/nginx, Cloudflare Tunnel + Access, troubleshooting).

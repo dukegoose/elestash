@@ -37,4 +37,6 @@ Copy the `token` value (`cap_…`) immediately; it is shown once. Lost phone? `D
 - **Safari**: Share → Save to Elestash saves the page URL; the article text is archived for search.
 - **Photos**: select photos/videos → Share → Save to Elestash (tagged `#image` / `#video`).
 
+**Home Screen app:** you can also add Elestash itself to the Home Screen (Share → Add to Home Screen; see the README's "Install as an app"). iOS does not support the Web Share Target, so the Home Screen app cannot receive shares. This Shortcut is the way to share into Elestash.
+
 Troubleshooting: `401` bad/revoked token, `413` file bigger than `ELESTASH_MAX_UPLOAD_MB` (also check your reverse proxy limit), `415` unsupported file type (HEIC/JPEG/PNG, MP4/MOV, M4A/MP3, PDF, TXT/MD/CSV/JSON are accepted).

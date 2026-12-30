@@ -1,48 +1,100 @@
-// Web Push plus the public app shell (entry page, /assets bundles, manifest, icons) so Elestash can reopen offline.
-// Never caches /api, media, or any library data: only the exact paths below are ever answered from a cache.
-const PREFIX = "elestash-shell-", CACHE = PREFIX + "v1"; // shortcut: bump v1 by hand if the worker's own caching rules change; builds need no bump
+// Web Push plus the verified public app shell (entry page, /assets bundles, manifest, icons) so Elestash can reopen offline.
+// Never caches /api, media, or any library data. vite.config.ts fills BUILD and SHELL for production builds; in dev the shell is read from "/".
+const PREFIX = "elestash-shell-", BUILD = "__BUILD__", SHELL = null /*__SHELL__*/, CACHE = PREFIX + BUILD, STAMP = "/__built";
 const STATIC = /^\/(manifest\.webmanifest|favicon[\w.-]*|icon-[\w.-]+\.png|apple-touch-icon\.png|logo-[\w-]+\.svg|mark-[\w-]+\.svg|theme\.js)$/;
+const TYPES = { js: /javascript/, css: /text\/css/, png: /image\/png/, svg: /image\/svg/, ico: /image\/(x-icon|vnd\.microsoft\.icon)/, webmanifest: /json/, jpg: /image\/jpeg/, woff2: /font\/woff2|application\/font-woff2/, map: /json/ };
+const MARK = /<meta\s+name="elestash-app"/;
 
-self.addEventListener("install", (e) => {
-  // No skipWaiting: a new worker waits until old tabs close, so open tabs never mix old pages with new rules.
-  e.waitUntil((async () => {
-    const c = await caches.open(CACHE), r = await fetch("/", { cache: "reload" });
-    if (!r.ok || !(r.headers.get("content-type") || "").includes("text/html")) return;
-    const html = await r.clone().text();
-    await c.put("/", r);
-    const urls = [...new Set(html.match(/\/assets\/[^"'\s)]+/g) || [])];
-    await Promise.all(urls.map((u) => c.add(u).catch(() => {})));
-  })().catch(() => {}));
-});
+// A response is cacheable only if it is a plain same-origin success with the type its path promises (never a proxy login page).
+const typeOk = (path, r) => {
+  const ct = r.headers.get("content-type") || "";
+  if (path === "/") return /text\/html/.test(ct);
+  const re = TYPES[(path.split(".").pop() || "").toLowerCase()];
+  return !/text\/html/.test(ct) && (!re || re.test(ct));
+};
+const clean = (r) => r.ok && r.type === "basic" && !r.redirected;
 
-// Keep the current and the previous generation; older ones go. No clients.claim(): pages keep the worker they loaded with.
+async function fetchChecked(path) {
+  const r = await fetch(path, { cache: "reload", redirect: "manual" });
+  if (!clean(r) || !typeOk(path, r)) throw new Error("bad response for " + path);
+  if (path === "/" && !MARK.test(await r.clone().text())) throw new Error("not the Elestash entry page");
+  return r;
+}
+
+// Downloads the whole shell into this build's cache. Any failure deletes the half-built cache and throws.
+async function precache() {
+  try {
+    const home = await fetchChecked("/"), html = await home.clone().text();
+    const urls = SHELL || [...new Set([...(html.match(/\/assets\/[^"'\s)]+/g) || []), "/manifest.webmanifest", "/theme.js", "/icon-192.png"])];
+    const c = await caches.open(CACHE);
+    await c.put("/", home);
+    await Promise.all(urls.filter((u) => u !== "/").map(async (u) => c.put(u, await fetchChecked(u))));
+    await c.put(STAMP, new Response(String(Date.now())));
+  } catch (e) { await caches.delete(CACHE); throw e; }
+}
+
+// No skipWaiting on its own: the page asks for it (SKIP_WAITING) after the user chose Reload.
+self.addEventListener("install", (e) => e.waitUntil(precache()));
+
+// Keep the current and the newest other build; delete older elestash-shell-* caches (other cache names are not ours).
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then(async (ks) => {
-    const mine = ks.filter((k) => k.startsWith(PREFIX)).sort(), keep = new Set([CACHE, ...mine.filter((k) => k !== CACHE).slice(-1)]);
-    await Promise.all(mine.filter((k) => !keep.has(k)).map((k) => caches.delete(k)));
-  }));
+  e.waitUntil((async () => {
+    const mine = [];
+    for (const k of (await caches.keys()).filter((k) => k.startsWith(PREFIX) && k !== CACHE)) {
+      const s = await (await caches.open(k)).match(STAMP);
+      mine.push([k, s ? Number(await s.text()) || 0 : 0]);
+    }
+    mine.sort((a, b) => b[1] - a[1]);
+    await Promise.all(mine.slice(1).map(([k]) => caches.delete(k)));
+  })());
 });
 
-const ok = (r) => r.ok && r.type === "basic";
+self.addEventListener("message", (e) => {
+  const t = e.data && e.data.type, reply = () => e.ports && e.ports[0] && e.ports[0].postMessage("done");
+  if (t === "SKIP_WAITING") self.skipWaiting();
+  else if (t === "CLEAR_SHELL") { // sign-out: drop every cached app file, then rebuild only the public shell if the server answers
+    e.waitUntil((async () => {
+      await Promise.all((await caches.keys()).filter((k) => k.startsWith(PREFIX)).map((k) => caches.delete(k)));
+      try { await precache(); } catch (_) { /* offline: stays empty until the next online visit */ }
+      reply();
+    })());
+  }
+});
+
+async function fromShell(path) {
+  const own = await caches.open(CACHE), hit = await own.match(path);
+  if (hit) return hit;
+  for (const k of await caches.keys()) if (k.startsWith(PREFIX)) { const r = await (await caches.open(k)).match(path); if (r) return r; }
+}
+
 self.addEventListener("fetch", (e) => {
-  const req = e.request, u = new URL(req.url);
-  if (req.method !== "GET" || u.origin !== location.origin) return;
-  const p = u.pathname;
-  if (req.mode === "navigate" && (p === "/" || p === "/index.html")) {
-    e.respondWith(fetch(req).then(async (r) => {
-      if (ok(r) && (r.headers.get("content-type") || "").includes("text/html")) (await caches.open(CACHE)).put("/", r.clone());
-      return r;
-    }).catch(async () => (await caches.match("/")) || Response.error()));
+  const req = e.request, u = new URL(req.url), p = u.pathname;
+  if (req.method !== "GET" || u.origin !== location.origin || p.startsWith("/api/") || p === "/health") return;
+  if (req.mode === "navigate") {
+    e.respondWith((async () => {
+      try {
+        const r = await fetch(req);
+        if (![502, 503, 504].includes(r.status)) {
+          // After a sign-out cleared the shell (possibly offline), the next online visit to the real Elestash page rebuilds the public shell.
+          if (clean(r) && typeOk("/", r) && !(await fromShell("/")) && MARK.test(await r.clone().text())) await precache().catch(() => {});
+          return r; // redirects, login pages and other HTML pass through untouched and uncached
+        }
+        return (await fromShell("/")) || r;
+      } catch (_) { return (await fromShell("/")) || Response.error(); }
+    })());
   } else if (p.startsWith("/assets/")) { // hashed file names: any generation's copy is right
-    e.respondWith(caches.match(req).then(async (hit) => {
+    e.respondWith((async () => {
+      const hit = await fromShell(p);
       if (hit) return hit;
       const r = await fetch(req);
-      if (ok(r)) (await caches.open(CACHE)).put(req, r.clone());
-      return r;
-    }));
+      if (clean(r) && typeOk(p, r)) { (await caches.open(CACHE)).put(p, r.clone()); return r; }
+      return r.ok && !typeOk(p, r) ? new Response("Not found", { status: 404 }) : r; // HTML is never an asset
+    })());
   } else if (STATIC.test(p)) {
-    e.respondWith(fetch(req).then(async (r) => { if (ok(r)) (await caches.open(CACHE)).put(req, r.clone()); return r; })
-      .catch(async () => (await caches.match(req)) || Response.error()));
+    e.respondWith((async () => {
+      try { const r = await fetch(req); if (clean(r) && typeOk(p, r)) return r; } catch (_) { /* fall through to the cached copy */ }
+      return (await fromShell(p)) || Response.error();
+    })());
   }
 });
 
@@ -53,5 +105,5 @@ self.addEventListener("push", (e) => {
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  e.waitUntil(self.clients.matchAll({ type: "window" }).then((cs) => (cs[0] ? cs[0].focus() : self.clients.openWindow("/"))));
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((cs) => (cs[0] ? cs[0].focus().then((c) => c.postMessage({ type: "OPEN_REMINDERS" })) : self.clients.openWindow("/?view=reminders"))));
 });

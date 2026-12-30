@@ -6,8 +6,10 @@ import { dayEnd, shortDay } from "./expiry";
 import { errMsg, getUserTz, named } from "./util";
 import { enqueue, loadAccount, newKey, QueueError, unreachable } from "./offlineQueue";
 import { captureHeaders } from "./offlineSync";
+import { consumeShared } from "./pwa";
+import { useReportUnsaved } from "./unsaved";
 
-export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void };
+export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void; offer: (t: string) => boolean; focus: () => void; dirty: () => boolean };
 
 /** One capture call. Used by the composer, voice memos and drag-and-drop. */
 export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null; expires?: string | null; key?: string }) {
@@ -34,6 +36,8 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
     catch (e) { toast({ msg: errMsg(e) }); }
   });
 
+  useReportUnsaved(!!text.trim() || files.length > 0 || rec.on);
+  const [pend, setPend] = useState(""); // shared text that arrived while a draft was unsent: shown, never saved automatically
   const key = useRef<string | null>(null); // made when Stash is first pressed; reused by every retry of the same content
   useEffect(() => { key.current = null; }, [text, files, checklist, localOnly, expires]);
   useEffect(() => { const t = ta.current!; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 320) + "px"; }, [text]);
@@ -71,12 +75,22 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
       catch (e) { toast({ msg: errMsg(e) }); }
     },
     prefill: (t) => { setText(t); ta.current?.focus(); },
+    offer: (t) => { if (text.trim() || files.length) { setPend(t); return false; } setText(t); ta.current?.focus(); return true; }, // never replaces an unsent draft
+    focus: () => ta.current?.focus(),
+    dirty: () => !!text.trim() || files.length > 0,
   }));
 
   const first = text.trim().split("\n")[0];
   const hint = /^https?:\/\/\S+$/i.test(text.trim()) ? "Link" : /^\s*[-*] /.test(first) && text.includes("\n") ? "Checklist" : "";
   const open = focus || text || files.length || rec.on;
 
+  const note = pend && (
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-4 py-2 text-[13px]">
+      <span className="min-w-0 flex-1 basis-48 truncate text-mute">Shared text is waiting: {pend.replace(/\s+/g, " ").slice(0, 80)}</span>
+      <button className="btn !min-h-8" onClick={() => { setText((t) => (t.trim() ? t + "\n" : "") + pend); consumeShared(); setPend(""); }}>Use shared text</button>
+      <button className="btn !min-h-8 !bg-transparent text-mute" onClick={() => { consumeShared(); setPend(""); }}>Dismiss</button>
+    </div>
+  );
   return (
     <section className={`card transition-shadow ${open ? "shadow-lg" : ""}`} aria-label="Quick capture">
       <textarea id="composer" ref={ta} rows={open ? 3 : 1} value={text} placeholder={checklist ? "One item per line…" : "Stash a note, link, or idea…"}
@@ -121,6 +135,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
         <span className="ml-auto hidden text-xs text-mute sm:block">⌘↵ to stash</span>
         <button className="btn btn-primary ml-2 !min-h-9" disabled={busy || (!text.trim() && !files.length)} aria-label="Stash" onClick={submit}><Send size={15} />Stash</button>
       </div>
+      {note}
     </section>
   );
 }

@@ -1,4 +1,5 @@
 import type { UpdateInfo } from "./updateNotice";
+import { isGatewayResponse, probeGateway, setGateway } from "./pwa";
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
 export type Tag = { name: string; color: string; auto: boolean };
 export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string;
@@ -33,11 +34,18 @@ export class ApiError extends Error {
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
   const isForm = body instanceof FormData;
-  const r = await fetch(path, {
-    method, credentials: "same-origin", signal,
-    headers: body !== undefined && !isForm ? { "Content-Type": "application/json", ...headers } : headers,
-    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-  });
+  let r: Response;
+  try {
+    r = await fetch(path, {
+      method, credentials: "same-origin", signal,
+      headers: body !== undefined && !isForm ? { "Content-Type": "application/json", ...headers } : headers,
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+    });
+  } catch (e) { if (e instanceof TypeError) probeGateway(); throw e; } // a blocked cross-origin login redirect also lands here
+  if (isGatewayResponse({ type: r.type, ok: r.ok, status: r.status, contentType: r.headers.get("content-type") || "" })) {
+    setGateway(true); throw new TypeError("Your gateway sign-in has expired"); // a TypeError counts as unreachable, so captures are queued, never lost
+  }
+  setGateway(false);
   if (!r.ok) {
     let msg = r.statusText;
     try {
@@ -131,6 +139,7 @@ export const api = {
   deleteReminder: (id: number) => req("DELETE", `/api/v1/reminders/${id}`),
 
   pushKey: () => get<{ key: string }>("/api/v1/push/vapid").then((r) => r.key),
+  pushDelete: (id: number) => req("DELETE", `/api/v1/push/subscriptions/${id}`),
   pushSubscribe: (b: PushSubscriptionJSON) => req<{ id: number }>("POST", "/api/v1/push/subscriptions", b),
   settings: () => get<Settings>("/api/v1/settings"),
   putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; ocr_enabled?: boolean; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
