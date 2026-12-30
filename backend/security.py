@@ -152,7 +152,8 @@ class SSRFError(ValueError):
 
 def resolve_host(host: str, port: int) -> list[str]:
     try:
-        return list({ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
+        ips = dict.fromkeys(ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        return sorted(ips, key=lambda ip: ":" in ip)  # stable: IPv4 first, resolver order kept within a family
     except socket.gaierror as e:
         raise SSRFError(f"cannot resolve {host}") from e
 
@@ -198,24 +199,33 @@ def safe_fetch(url: str, *, max_bytes: int = 5_000_000, timeout: float = 15, max
         for _ in range(max_redirects + 1):
             host, ips = check_url(url)
             p = urlsplit(url)
-            ip = ips[0]
-            netloc = f"[{ip}]" if ":" in ip else ip
-            if p.port:
-                netloc += f":{p.port}"
-            pinned = p._replace(netloc=netloc).geturl()
             headers = {**headers_base, "Host": p.netloc.rsplit("@", 1)[-1]}
             ext = {"sni_hostname": host} if p.scheme == "https" else {}
-            with c.stream("GET", pinned, headers=headers, extensions=ext) as r:
-                if r.is_redirect and r.headers.get("location"):
-                    url = urljoin(url, r.headers["location"])
-                    continue
-                buf = bytearray()
-                for chunk in r.iter_bytes(chunk_size=65536):
-                    buf += chunk
-                    if len(buf) > max_bytes:
-                        raise SSRFError("response too large")
-                clean_headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
-                return httpx.Response(r.status_code, headers=clean_headers, content=bytes(buf), request=r.request)
+            err: Exception | None = None
+            for ip in ips:  # IPv4 first; fall through to the next validated IP only if connecting fails
+                netloc = f"[{ip}]" if ":" in ip else ip
+                if p.port:
+                    netloc += f":{p.port}"
+                pinned = p._replace(netloc=netloc).geturl()
+                try:
+                    with c.stream("GET", pinned, headers=headers, extensions=ext) as r:
+                        if r.is_redirect and r.headers.get("location"):
+                            url = urljoin(url, r.headers["location"])
+                            break
+                        deadline = time.monotonic() + max(timeout * 2, 30.0)
+                        buf = bytearray()
+                        for chunk in r.iter_bytes(chunk_size=65536):
+                            buf += chunk
+                            if len(buf) > max_bytes:
+                                raise SSRFError("response too large")
+                            if time.monotonic() > deadline:  # slow-drip server: total transfer cap
+                                raise httpx.ReadTimeout("total download deadline exceeded")
+                        clean_headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+                        return httpx.Response(r.status_code, headers=clean_headers, content=bytes(buf), request=r.request)
+                except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                    err = e
+            else:
+                raise err  # every IP failed to connect (ips is never empty: check_url rejects that)
     raise SSRFError("too many redirects")
 
 
@@ -234,19 +244,24 @@ def safe_post(url: str, content: bytes, headers: dict, *, timeout: float = 10, m
     safe_endpoint_check(url)
     p = urlsplit(url)
     host, ips = check_url(url)
-    ip = ips[0]
-    pinned = p._replace(netloc=f"[{ip}]" if ":" in ip else ip).geturl()
+    err: Exception | None = None
     with httpx.Client(follow_redirects=False, timeout=timeout, transport=transport) as c:
-        with c.stream("POST", pinned, content=content, headers={**headers, "Host": p.netloc}, extensions={"sni_hostname": host}) as r:
-            buf = bytearray()
-            it = r.iter_bytes()
-            while len(buf) < max_bytes:  # max_bytes=0 reads nothing
-                chunk = next(it, None)
-                if chunk is None:
-                    break
-                buf += chunk[:max_bytes - len(buf)]
-            body = bytes(buf)
-            return httpx.Response(r.status_code, headers=r.headers, content=body, request=r.request)
+        for ip in ips:
+            pinned = p._replace(netloc=f"[{ip}]" if ":" in ip else ip).geturl()
+            try:
+                with c.stream("POST", pinned, content=content, headers={**headers, "Host": p.netloc}, extensions={"sni_hostname": host}) as r:
+                    buf = bytearray()
+                    it = r.iter_bytes()
+                    while len(buf) < max_bytes:  # max_bytes=0 reads nothing
+                        chunk = next(it, None)
+                        if chunk is None:
+                            break
+                        buf += chunk[:max_bytes - len(buf)]
+                    body = bytes(buf)
+                    return httpx.Response(r.status_code, headers=r.headers, content=body, request=r.request)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                err = e
+    raise err
 
 
 # ---------- uploads ----------

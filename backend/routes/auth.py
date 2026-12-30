@@ -54,6 +54,9 @@ def setup(body: SetupIn, request: Request, resp: Response, state: AppState = Dep
         raise HTTPException(422, "username may only contain letters, digits, . _ @ - (max 64)")
     if len(body.password) < 10:
         raise HTTPException(422, "password must be at least 10 characters")
+    if state.repo.user_count() > 0:
+        raise HTTPException(409, "setup already completed")
+    pw = security.hash_password(body.password)  # outside the DB lock; re-checked below
     with state.repo.lock:  # first-run only; atomic with the insert
         if state.repo.user_count() > 0:
             raise HTTPException(409, "setup already completed")
@@ -66,7 +69,7 @@ def setup(body: SetupIn, request: Request, resp: Response, state: AppState = Dep
         if not state.setup_code or not secrets.compare_digest(sent.encode(), state.setup_code.encode()):
             state.limiter.fail(key)
             raise HTTPException(403, "incorrect setup code; find it in the Elestash container log")
-        uid = state.repo.create_user(body.username.strip(), security.hash_password(body.password), admin=True)  # first account = administrator
+        uid = state.repo.create_user(body.username.strip(), pw, admin=True)  # first account = administrator
         state.setup_code = None  # one use; kept if create_user raised
     _login(state, resp, uid, request)
     return {"id": uid, "username": body.username.strip()}

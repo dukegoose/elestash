@@ -38,7 +38,7 @@ class Embedder:
 
 
 def fts_match(q: str) -> str:
-    toks = re.findall(r"\w+", q)
+    toks = re.findall(r"\w+", q)[:16]
     return " OR ".join(f'"{t}"*' for t in toks)
 
 
@@ -53,15 +53,19 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
 def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0) -> list[int]:
     lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
     sem: list[int] = []
-    ids, mat = repo.embedding_matrix(uid, filters)
-    if ids:
-        try:
+    q = q[:500]
+    try:
+        ids, mat = repo.embedding_matrix(uid, filters)
+        if ids:
             qv = embedder.embed_query(q)
+            if mat.shape[1] != len(qv):
+                ids, mat = repo.embedding_matrix(uid, filters, len(qv))
+        if ids:
             sims = mat @ qv
             order = np.argsort(-sims)[:50]
             sem = [ids[i] for i in order if sims[i] >= SEMANTIC_MIN_SIM]
-        except Exception:  # embedding model unavailable (offline first run): degrade to keyword-only
-            sem = []
+    except Exception:  # embedding model unavailable (offline first run): degrade to keyword-only
+        sem = []
     return rrf([lex, sem])[offset:offset + limit]
 
 
