@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.4.0` (see `pyproject.toml`). The browser extension has its own version, `0.10.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.5.0` (see `pyproject.toml`). The browser extension has its own version, `0.10.0`.
 
 ## Unreleased
+
+## 0.5.0 - 2026-12-29
 
 - **Browser extension 0.10.0: remote access headers**: optional custom headers (up to 5, with a **Cloudflare Access** preset for `CF-Access-Client-Id` / `CF-Access-Client-Secret`) let the extension pass through an access gateway. HTTPS only, bound to the exact server origin, stored in extension `storage.local`, never in queued captures. **Replace** or **Remove** them on a connected extension without pairing again. New guide: [Remote access](docs/REMOTE_ACCESS.md) (Tailscale, Caddy/nginx, Cloudflare Tunnel + Access, troubleshooting).
 - **Offline capture in the web app and PWA**: notes and photos stashed while Elestash is unreachable are saved in this browser (up to 100 captures or 50 MB), then sent automatically when the server returns: on open, return to the tab, `online`, with backoff, or **Retry now**. A **N waiting** pill opens a **Waiting to send** panel. Reminders, voice memos and non-image files stay online-only. Expired captures can keep no expiration, get a new one or be discarded; rejected or over-90-day captures can be copied or deleted. Sign-out (and Sign out everywhere) offers to keep or delete unsent captures; account deletion removes them. Waiting captures are stored unencrypted in the browser. See [PRIVACY](docs/PRIVACY.md).

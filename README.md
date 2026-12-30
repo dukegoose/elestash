@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.4.0-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.5.0-596852.svg)](#changelog)
 
-**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.10.0` · [What's new](#changelog)
+**Current version:** `0.5.0` (pre-1.0) · **Browser extension:** `0.10.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -191,7 +191,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.4.0", "extension_api_version": 1}
+{"status": "ok", "version": "0.5.0", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -580,6 +580,20 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.5.0 - 2026-12-29
+
+**Offline capture**
+- The web app and installed PWA save notes and photos while the server is unreachable and send them automatically when it returns, without creating duplicates.
+- Over HTTPS or localhost, Elestash can reopen offline to a limited capture screen. Only the public app files are cached, never library data. See [Privacy](docs/PRIVACY.md).
+- The database upgrades automatically to schema version 15.
+
+**Browser extension 0.10.0**
+- Added optional custom headers so the extension can connect through an access gateway, with a **Cloudflare Access** preset. Headers are sent only over HTTPS to the configured server.
+- Added the [remote access guide](docs/REMOTE_ACCESS.md).
+
+**Fixes**
+- Fixed the composer's **Expires** button highlight so its rounded background fully contains the label.
 
 ### 0.4.0 - 2026-12-29
 
