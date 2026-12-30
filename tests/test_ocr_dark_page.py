@@ -291,6 +291,22 @@ def test_refresh_runs_once_newest_first_and_resumes(client, state, rf):
     assert rf["seen"] == []
 
 
+def test_refresh_skips_images_the_startup_backfill_finished(client, state, rf, monkeypatch):
+    orig = Worker._backfill
+
+    async def slow_start(self, uid):  # force the race: backfill finishes before start() goes on
+        await orig(self, uid)
+        while self.media_pending:
+            await asyncio.sleep(0.01)
+    monkeypatch.setattr(Worker, "_backfill", slow_start)
+    done = rf["mk"]()[1]
+    fresh = up_png(client)[1]  # OCR not run yet: startup backfill does it
+    names = {x: state.repo.q1("SELECT stored_name FROM assets WHERE id=?", x)["stored_name"] for x in (done, fresh)}
+    run_worker(state)
+    assert sorted(rf["seen"]) == sorted([(names[fresh], False), (names[done], True)])  # fresh: backfill only, never refreshed
+    assert state.repo.kv_get(REFRESH_KEY) == {"todo": [], "finished": True}
+
+
 def test_refresh_resumes_from_kv_progress(state, rf):
     a, b = rf["mk"]()[1], rf["mk"]()[1]
     state.repo.kv_set(REFRESH_KEY, {"todo": [a], "finished": False})  # b was handled before the restart

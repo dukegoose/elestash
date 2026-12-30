@@ -174,6 +174,8 @@ class Worker:
         self.done_count = 0
 
     async def start(self):
+        if self.state.settings.ocr_backfill:
+            await self._refresh_snapshot()  # before the media worker exists, so backfill results never count as "already done"
         self.loop, self.fast, self.slow = asyncio.get_running_loop(), asyncio.Queue(), asyncio.Queue()
         self.media_q = asyncio.PriorityQueue()
         self.tasks = [asyncio.create_task(self._run(self.fast)), asyncio.create_task(self._run(self.slow)), asyncio.create_task(self._run_media())]
@@ -217,15 +219,22 @@ class Worker:
                 self.seq += 1
                 self.media_q.put_nowait((prio, self.seq, aid, refresh))
 
+    async def _refresh_snapshot(self):
+        """Once: record which assets already have finished OCR (kv, so a restart resumes the same list)."""
+        repo = self.state.repo
+        if not (self.state.ocr_ready and self.state.settings.ocr):
+            return  # try again on a later start
+        if await asyncio.to_thread(repo.kv_get, REFRESH_KEY) is None:
+            await asyncio.to_thread(repo.kv_set, REFRESH_KEY, {"todo": await asyncio.to_thread(repo.assets_ocr_done), "finished": False})
+
     async def _refresh_start(self):
-        """Queue the one-time refresh; progress (assets still to consider) lives in kv so a restart resumes it."""
+        """Queue the one-time refresh from the snapshot; progress (assets still to consider) lives in kv."""
         repo = self.state.repo
         if not (self.state.ocr_ready and self.state.settings.ocr):
             return  # try again on a later start
         st = await asyncio.to_thread(repo.kv_get, REFRESH_KEY)
         if st is None:
-            st = {"todo": await asyncio.to_thread(repo.assets_ocr_done), "finished": False}
-            await asyncio.to_thread(repo.kv_set, REFRESH_KEY, st)
+            return  # no snapshot before backfill: never take one late
         if st.get("finished"):
             return
         if not st["todo"]:
