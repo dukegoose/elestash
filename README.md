@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.2-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.4.0-596852.svg)](#changelog)
 
-**Current version:** `0.3.2` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -190,7 +190,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.3.2", "extension_api_version": 1}
+{"status": "ok", "version": "0.4.0", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -579,6 +579,26 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.4.0 - 2026-12-29
+
+**Image text search and PDF previews**
+- Text in JPEG, PNG and WebP images is recognized locally with Tesseract and added to search. The Docker image now includes Tesseract.
+- PDF cards show a preview of the first page, rendered locally with pypdfium2.
+
+**Data ownership and account safety**
+- Added a full library export as a ZIP file and **Sign out everywhere** in Settings.
+- Added optional two-factor sign-in with an authenticator app and recovery codes.
+- Users other than administrators can permanently delete their account and library.
+
+**First-run setup protection**
+- A fresh install requires a one-time setup code from the container log to create the administrator account. Automated installs can set `ELESTASH_SETUP_CODE`. Existing installs need no action.
+
+**Expiration dates**
+- Any item can have an optional expiration date. At the end of that day, the item moves to Trash and can be restored for 30 days.
+
+**Upgrading**
+- The database upgrades automatically to schema version 14 after writing a backup. Keep the server's secret key in your backups, because it is needed to read two-factor and connector secrets.
 
 ### 0.3.2 - 2026-12-29
 

@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.3.2` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.4.0` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.4.0 - 2026-12-29
 
 ### Image text search and PDF previews
 - **Image text search (OCR)**: text in JPEG, PNG and WebP images is recognized locally with Tesseract and added to search. The item drawer shows it in a collapsed **Recognized text** section; your own note is unchanged. Existing images are processed in the background, newest first (disable with `ELESTASH_OCR_BACKFILL=false`). Settings → **Recognize text in images** (on by default) stops new recognition and backfill for your account; text already recognized stays searchable unless the item is deleted. Server switches: `ELESTASH_OCR`, `ELESTASH_OCR_LANGS`.

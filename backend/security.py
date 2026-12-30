@@ -173,7 +173,7 @@ def safe_fetch(url: str, *, max_bytes: int = 5_000_000, timeout: float = 15, max
                transport: httpx.BaseTransport | None = None) -> httpx.Response:
     """GET with the SSRF guard applied to every hop. The connection is pinned to the validated IP
     (Host header + SNI preserved) so DNS rebinding between check and connect is not possible."""
-    headers_base = {"User-Agent": "Elestash/0.3 (+link-preview)"}
+    headers_base = {"User-Agent": "Elestash/0.4 (+link-preview)"}
     with httpx.Client(follow_redirects=False, timeout=timeout, transport=transport) as c:
         for _ in range(max_redirects + 1):
             host, ips = check_url(url)
