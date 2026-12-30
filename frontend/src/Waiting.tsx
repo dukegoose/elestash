@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CloudOff, X } from "lucide-react";
 import { type Choice } from "./offlineSync";
+import { useBackClose } from "./useBack";
 import { newKey, put, remove, type Queued } from "./offlineQueue";
 import { dayEnd, dayIn, addDays } from "./expiry";
 import { getUserTz } from "./util";
@@ -18,8 +19,9 @@ export function WaitingPanel({ items, busy, onRetry, onCopy, onClose }: { items:
     upd(c, { status: "waiting", reason: undefined, error: undefined, attempts: 0, nextAttemptAt: 0, expiresAt }).then(onRetry);
   const later = (n: number) => dayEnd(addDays(dayIn(new Date(), getUserTz()), n), getUserTz());
   useEffect(() => { if (!items.length) onClose(); }, [items.length]);
+  useBackClose(true, onClose);
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="Waiting to send">
+    <div className="safe-dlg fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true" aria-label="Waiting to send">
       <div className="card max-h-[85vh] w-full max-w-lg overflow-y-auto p-4">
         <div className="flex items-center gap-2">
           <h2 className="flex-1 text-lg font-semibold">Waiting to send</h2>
@@ -64,10 +66,11 @@ export function UnsentDialog() {
     window.addEventListener("elestash-unsent", f);
     return () => window.removeEventListener("elestash-unsent", f);
   }, []);
+  useBackClose(!!ask, () => { ask?.res("cancel"); setAsk(null); });
   if (!ask) return null;
   const pick = (c: Choice) => { ask.res(c); setAsk(null); };
   return (
-    <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/40 p-3 sm:items-center" role="alertdialog" aria-modal="true" aria-label="Unsent captures">
+    <div className="safe-dlg fixed inset-0 z-[80] flex items-end justify-center bg-black/40 sm:items-center" role="alertdialog" aria-modal="true" aria-label="Unsent captures">
       <div className="card w-full max-w-md space-y-3 p-4 text-[14px]">
         <h2 className="text-lg font-semibold">{ask.count} capture{ask.count > 1 ? "s" : ""} not sent yet</h2>
         <p>They could not be sent just now. <b>Keep on this device</b> hides them until you sign in again as the same user. Kept captures are stored unencrypted in this browser. Or delete them now.</p>

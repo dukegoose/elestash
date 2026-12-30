@@ -4,6 +4,7 @@ import { api, type Item, type LinkedAccount, type Me, type Reminder, type UserRo
 import { ItemCard } from "./Card";
 import { listFor, loadAccount, removeAllFor } from "./offlineQueue";
 import { guardSignOut } from "./offlineSync";
+import { disconnectPush } from "./pwa";
 import { ReminderPicker, Switch, ThemeSwitch, useToast } from "./ui";
 import { FONTS, PALETTES, errMsg, getFont, getPalette, setFont, setPalette, setUserTz, when, wantsWeekday } from "./util";
 
@@ -285,6 +286,7 @@ function SignOutEverywhere({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true);
     try {
       if (!(await guardSignOut(loadAccount()))) { setBusy(false); return; }
+      await disconnectPush(api.pushSubscribe, api.pushDelete);
       await api.logoutAll(integ); onSignedOut();
     }
     catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }

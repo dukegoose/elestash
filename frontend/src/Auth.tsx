@@ -22,7 +22,7 @@ export function Auth({ setup, onDone }: { setup: boolean; onDone: () => void }) 
   };
   const back = () => { setChallenge(""); setOtp(""); setPw(""); setRecovery(false); setErr(""); };
   if (challenge) return (
-    <main className="flex min-h-full items-center justify-center p-6">
+    <main className="safe-pg6 flex min-h-full items-center justify-center">
       <form onSubmit={submit} className="card w-full max-w-sm space-y-4 p-8">
         <Logo className="mx-auto block h-14" />
         <div className="text-center">
@@ -41,7 +41,7 @@ export function Auth({ setup, onDone }: { setup: boolean; onDone: () => void }) 
     </main>
   );
   return (
-    <main className="flex min-h-full items-center justify-center p-6">
+    <main className="safe-pg6 flex min-h-full items-center justify-center">
       <form onSubmit={submit} className="card w-full max-w-sm space-y-4 p-8">
         <Logo className="mx-auto block h-14" />
         <div className="text-center">

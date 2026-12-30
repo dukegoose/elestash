@@ -16,6 +16,8 @@ import { openChangelog, pending, pollUpdate, updateLabel, updateLines, type Upda
 import { AskView, RemindersView, SettingsView } from "./Views";
 import { clearAccount, loadAccount, onPing, rememberAccount, signOutGen, unreachable, type Acct } from "./offlineQueue";
 import { guardSignOut, useQueue } from "./offlineSync";
+import { clearAppData, clearShared, consumeShared, consumeShortcut, disconnectPush, peekShared } from "./pwa";
+import { useBackClose } from "./useBack";
 import { UnsentDialog, WaitingPanel, WaitingPill } from "./Waiting";
 
 type View = "all" | "pinned" | "reminders" | "archived" | "trash" | "notag" | "ask" | "settings" | "help";
@@ -52,7 +54,7 @@ export function App() {
   }, []);
   useEffect(() => {
     boot();
-    const f = () => setPhase("login"), off = onPing((p) => p === "signout" && setPhase("login"));
+    const f = () => setPhase("login"), off = onPing((p) => { if (p === "signout") { clearShared(); setPhase("login"); } });
     window.addEventListener("unauth", f);
     return () => { window.removeEventListener("unauth", f); off(); };
   }, [boot]);
@@ -64,12 +66,13 @@ export function App() {
   }, [phase, boot]);
   const signOut = async () => {
     if (!(await guardSignOut(loadAccount()))) return;
+    await disconnectPush(api.pushSubscribe, api.pushDelete); // this device only, while the session is still valid
     let confirmed = true;
     try { await api.logout(); } catch (e) { confirmed = !unreachable(e); }
-    clearAccount(); setPhase("login");
+    clearAccount(); setPhase("login"); void clearAppData();
     if (!confirmed) toast({ msg: "Signed out on this device. Elestash could not be reached to confirm, so the server session may still be active." });
   };
-  const signedOut = () => { clearAccount(); setPhase("login"); };
+  const signedOut = () => { clearAccount(); setPhase("login"); void clearAppData(); };
   return (
     <>
       <UnsentDialog />
@@ -83,8 +86,12 @@ export function App() {
 
 function OfflineShell({ acct, onSignOut, onRetry }: { acct: Acct; onSignOut: () => void; onRetry: () => void }) {
   const q = useQueue(acct), [open, setOpen] = useState(false), composer = useRef<ComposerHandle>(null);
+  useEffect(() => { // shared text and the "Stash a note" shortcut land in the offline composer too; the search shortcut has nothing to focus here
+    const s = peekShared(), st = consumeShortcut("stash"); consumeShortcut("search");
+    if (s || st) setTimeout(() => { if (s && composer.current?.offer(s)) consumeShared(); else composer.current?.focus(); }, 100);
+  }, []);
   return (
-    <div className="mx-auto max-w-xl space-y-4 p-4 safe-t">
+    <div className="safe-pg mx-auto max-w-xl space-y-4">
       <div className="flex items-center gap-2"><Logo mark className="h-8" /><span className="flex-1 truncate text-sm text-mute">{acct.username}</span>
         <WaitingPill count={q.items.length} onClick={() => setOpen(true)} />
         <button className="btn" onClick={onSignOut}><LogOut size={15} />Sign out</button></div>
@@ -131,6 +138,9 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   const showTip = () => { const b = updBtn.current; if (b) setArrow(Math.max(10, Math.min(195, b.offsetLeft + b.offsetWidth / 2 - 17))); setTip(true); };
   const composer = useRef<ComposerHandle>(null), search = useRef<HTMLInputElement>(null);
   const acct = useMemo(loadAccount, []), wq = useQueue(acct), [waitOpen, setWaitOpen] = useState(false), waited = useRef(0);
+  useBackClose(open !== null, () => setOpen(null));
+  useBackClose(sheet && !desktop, () => setSheet(false));
+  useBackClose(view !== "all", () => go("all"));
   const copyToComposer = (t: string) => (desktop ? composer.current?.prefill(t) : (setSheet(true), setTimeout(() => composer.current?.prefill(t), 50)));
 
   const setDensity = (d: string) => { setDensityL(d); api.putSettings({ preferences: { density: d } }).catch(() => {}); };
@@ -183,10 +193,14 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
   const busy = items.some((i) => i.processing_status === "pending" || i.processing_status === "processing");
   useEffect(() => { if (!busy) return; const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [busy, load]);
 
-  // Share target + shortcuts
+  // Share target + shortcuts (read from the address bar at startup by pwa.ts, which also keeps them across sign-in)
   useEffect(() => {
-    const p = new URLSearchParams(location.search), shared = [p.get("title"), p.get("text"), p.get("url")].filter(Boolean).join("\n");
-    if (shared) { history.replaceState(null, "", "/"); setTimeout(() => (desktop ? composer.current?.prefill(shared) : (setSheet(true), setTimeout(() => composer.current?.prefill(shared), 50))), 100); }
+    const s = peekShared(), st = consumeShortcut("stash"), sr = consumeShortcut("search");
+    if (s || st) {
+      const f = () => { if (s && composer.current?.offer(s)) consumeShared(); else composer.current?.focus(); }; // an unsent draft stays; the share stays pending
+      desktop ? setTimeout(f, 100) : (setSheet(true), setTimeout(f, 150));
+    }
+    if (sr) setTimeout(() => search.current?.focus(), 100);
   }, []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -447,7 +461,7 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
       {sheet && !desktop && (
         <div className="fixed inset-0 z-40 flex flex-col justify-end" role="dialog" aria-label="Capture">
           <div className="absolute inset-0 bg-black/30" onClick={() => setSheet(false)} />
-          <div className="safe-b relative rounded-t-3xl bg-canvas p-3 pb-6" style={{ animation: "rise .2s" }}>
+          <div className="safe-b relative max-h-[100dvh] overflow-y-auto rounded-t-3xl bg-canvas p-3 pb-6" style={{ animation: "rise .2s", maxHeight: "var(--vvh, 100dvh)" }}>
             <div className="mb-2 flex items-center justify-between px-1"><h2 className="text-lg font-semibold">New stash</h2>
               <button className="icon-btn !h-11 !w-11" aria-label="Close" onClick={() => setSheet(false)}><X size={20} /></button></div>
             <Composer ref={composer} onCaptured={captured} />

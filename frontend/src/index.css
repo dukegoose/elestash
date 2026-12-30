@@ -67,6 +67,10 @@ h1, h2, h3 { letter-spacing: -0.022em; }
 /* the mobile-only mark must stay hidden on desktop in dark themes too */
 @media (min-width: 64rem) { .dark .logo-dark.lg\:hidden { display: none; } }
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--sunk); color: var(--mute); }
+body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); } /* landscape phones */
+.safe-dlg { padding: max(.75rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
+.safe-pg { padding: max(1rem, env(safe-area-inset-top)) 1rem max(1rem, env(safe-area-inset-bottom)); }
+.safe-pg6 { padding: max(1.5rem, env(safe-area-inset-top)) 1.5rem max(1.5rem, env(safe-area-inset-bottom)); }
 .safe-b { padding-bottom: env(safe-area-inset-bottom); } .safe-t { padding-top: env(safe-area-inset-top); }
 @keyframes wave { 0%,100% { transform: scaleY(.3) } 50% { transform: scaleY(1) } }
 .wave i { display: inline-block; width: 3px; height: 18px; margin: 0 1.5px; border-radius: 2px; background: #FF3B30; animation: wave 1s ease-in-out infinite; }

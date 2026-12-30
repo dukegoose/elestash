@@ -7,7 +7,7 @@ import { errMsg, getUserTz, named } from "./util";
 import { enqueue, loadAccount, newKey, QueueError, unreachable } from "./offlineQueue";
 import { captureHeaders } from "./offlineSync";
 
-export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void };
+export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void; offer: (t: string) => boolean; focus: () => void };
 
 /** One capture call. Used by the composer, voice memos and drag-and-drop. */
 export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null; expires?: string | null; key?: string }) {
@@ -71,6 +71,8 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
       catch (e) { toast({ msg: errMsg(e) }); }
     },
     prefill: (t) => { setText(t); ta.current?.focus(); },
+    offer: (t) => { if (text.trim() || files.length) return false; setText(t); ta.current?.focus(); return true; }, // never replaces an unsent draft
+    focus: () => ta.current?.focus(),
   }));
 
   const first = text.trim().split("\n")[0];

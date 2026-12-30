@@ -131,6 +131,7 @@ export const api = {
   deleteReminder: (id: number) => req("DELETE", `/api/v1/reminders/${id}`),
 
   pushKey: () => get<{ key: string }>("/api/v1/push/vapid").then((r) => r.key),
+  pushDelete: (id: number) => req("DELETE", `/api/v1/push/subscriptions/${id}`),
   pushSubscribe: (b: PushSubscriptionJSON) => req<{ id: number }>("POST", "/api/v1/push/subscriptions", b),
   settings: () => get<Settings>("/api/v1/settings"),
   putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; ocr_enabled?: boolean; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),

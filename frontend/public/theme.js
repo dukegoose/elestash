@@ -5,5 +5,8 @@
   var dark = p in D ? !!D[p] : t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   el.classList.toggle("dark", dark);
   if (p in D) el.setAttribute("data-palette", p);
+  // Keep these colors in sync with src/themeColor.ts (the --canvas values in src/index.css).
+  var C = { ink: "#000000", navy: "#0B1426", cream: "#F6F0E1", paper: "#FAFAF7" }, m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute("content", p in C ? C[p] : dark ? "#262628" : "#F3F1E8");
   el.setAttribute("data-font", localStorage.getItem("font") || "sans");
 })();

@@ -97,14 +97,23 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():
+        NO_CACHE = {"/", "/index.html", "/sw.js", "/manifest.webmanifest", "/theme.js"}
+
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
             if path.startswith(("api/", "health")):
                 raise HTTPException(404)
             f = (DIST / path).resolve()
             if path and f.is_file() and DIST.resolve() in f.parents:
+                if path.startswith("assets/"):  # hashed file names never change
+                    return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+                if f"/{path}" in NO_CACHE:
+                    return FileResponse(f, headers={"Cache-Control": "no-cache"},
+                                        **({"media_type": "application/manifest+json"} if path == "manifest.webmanifest" else {}))
                 return FileResponse(f)
-            return FileResponse(DIST / "index.html")
+            if path.startswith("assets/"):  # never answer a missing bundle with the HTML page
+                raise HTTPException(404)
+            return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
     return app
 
 
