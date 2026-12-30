@@ -49,6 +49,9 @@ class AppState:
         for name in names:
             (self.settings.upload_dir / name).unlink(missing_ok=True)
 
+    def expire_items(self) -> int:
+        return self.repo.expire_due()
+
     def purge_trash(self):
         for uid, iid in self.repo.expired_trash():
             self.hard_delete(uid, [iid])
@@ -122,7 +125,8 @@ def sync_auto_tags(repo: Repo, uid: int, iid: int, literal: bool = False):
 def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None = None, title: str | None = None,
                  tags: list[str] | None = None, source: str = "web", local_only: bool = False, kind: str | None = None,
                  files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None,
-                 pages: list[str] | None = None, literal: bool = False, meta: dict | None = None, defer_worker: bool = False) -> dict:
+                 pages: list[str] | None = None, literal: bool = False, meta: dict | None = None, defer_worker: bool = False,
+                 expires_at: str | None = None) -> dict:
     """Create an item (+assets) in user `uid`'s library, tag it, and queue/process enrichment. Raises security.UploadError / ValueError.
     literal: text/title are kept verbatim (no page:/#hashtag/keyword-tag parsing; only `tags` apply). meta: stored before enrichment.
     defer_worker: caller submits the item to the worker itself (after its own transaction commits)."""
@@ -167,7 +171,7 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
         first_line = (text.splitlines() or [""])[0][:80]
         t = title or first_line or (valid[0][0].original_name if valid else "") or url or (checklist[0][0][:80] if checklist else "")
         iid = repo.create_item(uid, title=t, body=text, kind=kind, url=url, source=source, local_only=local_only,
-                               status="pending", parent_id=parent_id, checklist=[c[0] for c in checklist or []])
+                               status="pending", parent_id=parent_id, checklist=[c[0] for c in checklist or []], expires_at=expires_at)
         if meta:
             repo.update_item(uid, iid, meta=meta)
         if checklist:

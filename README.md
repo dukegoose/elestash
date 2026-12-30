@@ -47,6 +47,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Supported content**: notes, checklists, links, images (JPEG, PNG, GIF, WebP, HEIC, HEIF), audio (MP3, M4A, WAV, OGG, Opus, AAC, FLAC), video (MP4, MOV, MKV, M4V, WebM), PDFs, and TXT, Markdown, CSV and JSON files.
 - **Voice notes**: record a voice memo in the capture box (HTTPS or localhost required).
 - **Options while saving**: use checklist mode, set a reminder at the same time, or mark an item **Local only**.
+- **Expiration dates** (optional): choose when an item should leave your library. Any item type can expire; by default nothing does. At the end of the chosen day (your timezone) the item moves to Trash, where you can restore it for 30 days.
 - **Installable web app**: install Elestash as a progressive web app on desktop or mobile. Supported devices can share text and links to Elestash to prefill a new capture. The layout adapts to phones and supports pull to refresh.
 - **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
 - **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
@@ -82,7 +83,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 ### Manage, view and customize
 - **Edit and organize**: edit content and tags; links, files, images and other non-note items can have an optional title (add or remove it in the item). Notes show their text, never a title. Use the **More actions** menu on a card to move, pin, mark done, archive or trash it.
 - **Bulk cleanup**: **Select** items, then tag, archive, trash, link or move them to a page. Tag, archive and trash actions offer **Undo**.
-- **Trash**: deleted items stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
+- **Trash**: deleted items, and items whose expiration date has passed, stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
 - **Order and colors**: reorder cards by hand in List or Flex view, sort newest or oldest, and give a card, its text or its border a color.
 - **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). Choose normal or compact cards. The view is remembered on each device.
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
@@ -244,6 +245,8 @@ sourdough this week
 
 **5. Set a reminder.** Open an item and add a reminder, or send `remind me to call Sam tomorrow at 3pm` through Telegram, Slack or email once those [connectors](#connectors) are set up.
 
+**6. Let an item expire.** In the composer, click the hourglass (**Expires**) and pick Tomorrow, In 1 week, In 1 month or a date; a pill shows the choice and the **x** removes it. In an open item, use the **Expires** row to add, change or remove the date (**Never**). Cards show a small hourglass and date, in the accent color during the last 24 hours. Elestash checks every 30 seconds and moves expired items to Trash (never deletes them on that day). A restored item no longer expires; set a new date if you want one. Voice memos and dropped files start without an expiration; set it in the item afterwards.
+
 ### Save from your browser
 
 **1.** Install the extension ([manual installation](docs/BROWSER_EXTENSION.md#install)).
@@ -338,6 +341,24 @@ Expected output (shortened):
 ```
 
 Every item in a list carries `link_count`, the number of live (not trashed) items linked to it. Add `linked_to=<item id>` to `GET /api/v1/items` to list only the items linked to that item (either link direction, archived ones included, the item itself excluded). It combines with `limit`, `offset` and `q`.
+
+**Set or clear an expiration date**
+
+`expires_at` is optional on `POST /api/v1/capture` and `POST /api/v1/items` (JSON or multipart) and on `PATCH /api/v1/items/{id}`. Send a day (`YYYY-MM-DD`), which expires at the start of the next day in your saved timezone, or an ISO timestamp with an offset (`2030-06-15T12:00:00Z`). Invalid values, timestamps without an offset and times that are not in the future get **422**. On `PATCH`, leave it out to keep the current value, or send `null` to clear it. Responses return UTC (or `null`) in `expires_at`.
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "Parking code 4821", "expires_at": "2030-06-15"}'
+
+curl -s -X PATCH "$ELESTASH_URL/api/v1/items/1" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"expires_at": null}'
+```
+
+**Result:** the first call returns **201 Created** with `"expires_at": "2030-06-16T04:00:00+00:00"` (timezone America/New_York); the second returns the item with `"expires_at": null`. The browser extension, email and chat capture do not set expirations yet.
 
 **Create a reminder**
 
@@ -477,6 +498,7 @@ For Portainer, redeploy the stack with **Re-pull image** on to update it (see [d
 
 - A single-user install moves to the multi-user layout on first start: everything goes to the first account (which becomes the administrator). Elestash first writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat.
 - Updating a multi-user install to the version with chat pairing adds one small table and likewise writes a backup first (`elestash.db.pre-v3-<time>.bak`).
+- Updating to the version with expiration dates adds one nullable column (`items.expires_at`) and an index (schema version 12) and writes a backup first (`elestash.db.pre-v12-<time>.bak`). Existing items never expire. Rolling back to an older app version needs that backup.
 - These backups contain all your notes; treat them like the database and delete them when you are happy.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed.

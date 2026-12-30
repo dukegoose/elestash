@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Hourglass, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
 import { api, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
 import { colorStyle } from "./Layouts";
-import { ago, bytes, errMsg, exact, host } from "./util";
+import { ago, bytes, errMsg, exact, getUserTz, host, when } from "./util";
+import { expiresSoon, lastDay, shortDay } from "./expiry";
 import { cardHeading, cardText, domain, isSelection, meaningfulTitle, previewTitle, repeatsProperty, shortLabel, sourceLabel } from "./titles";
 
 export const tagStyle = (c: string) => ({ background: c + "26", color: c });
@@ -281,6 +282,8 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
     browserImage ? <a key="s" href={item.url!} target="_blank" rel="noopener noreferrer" aria-label={`Source: ${(item.meta?.title as string) || domain(item.url)}`} onClick={(e) => e.stopPropagation()} className="text-accent hover:underline">{domain(item.url)}</a> : src ? <span key="s">{src}</span> : null,
     item.pinned ? <span key="p" className="inline-flex items-center gap-0.5 text-accent"><Pin size={11} />Pinned</span> : null,
     item.done ? <span key="n" className="inline-flex items-center gap-0.5 text-accent"><Check size={12} />Done</span> : null,
+    item.expires_at && !trashed ? (() => { const t = `Moves to Trash ${when(item.expires_at)}`;
+      return <span key="x" title={t} aria-label={t} className={`inline-flex items-center gap-0.5 ${expiresSoon(item.expires_at) ? "text-accent" : ""}`}><Hourglass size={11} aria-hidden="true" />{shortDay(lastDay(item.expires_at, getUserTz()))}</span>; })() : null,
     item.local_only ? <span key="l" className="inline-flex items-center gap-0.5"><Lock size={11} />Local</span> : null,
     st ? <span key="st" className={st.c}>{st.t}</span> : null,
     mt ? <span key="m" className="text-accent">{mt}</span> : null,

@@ -340,9 +340,13 @@ def send_digests(state, send_telegram=None, send_slack=None, now_dt=None) -> int
 
 
 async def scheduler_loop(state, interval=30):
-    """Fires due reminders and purges trash older than 30 days."""
+    """Expires items to Trash, fires due reminders and purges trash older than 30 days."""
     while True:
         try:
+            try:  # first, so expired items never send reminders; a failure must not stop the other tasks
+                await asyncio.to_thread(state.expire_items)
+            except Exception:
+                log.exception("item expiration failed")
             tg = state.connectors.get("telegram")
             send = (lambda uid, t: asyncio.run_coroutine_threadsafe(tg.send(uid, t), loop).result(20)) if tg else None
             loop = asyncio.get_running_loop()

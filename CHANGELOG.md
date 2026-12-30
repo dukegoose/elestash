@@ -11,6 +11,13 @@ All notable changes to Elestash are listed here, newest first. The project versi
 - API: `POST /api/v1/auth/setup` now requires `setup_code`. `GET /api/v1/auth/setup-status` and login are unchanged.
 - Existing installs: no action needed, no code is generated, and no migration runs.
 
+### Note expiration dates
+- Any item (note, link, checklist, image, voice note, video or file) can have an optional expiration date. Nothing expires by default. At the end of the chosen day in your saved timezone, the item moves to Trash and stays recoverable for the usual 30 days; it is never deleted permanently on that day. Only that item is affected, not linked items.
+- Set it from the new **Expires** hourglass beside the reminder button in the composer (Tomorrow, In 1 week, In 1 month, or a date) and from the **Expires** row in an open item; **Never** removes it. Cards show a small hourglass and date, in the accent color during the final 24 hours. There are no warning notifications yet.
+- Restoring an expired item keeps it permanently. A date that passes while an item is already in Trash is dropped on restore (also for bulk undo). Reminders for items in Trash no longer fire.
+- API: `expires_at` (date `YYYY-MM-DD` or ISO timestamp with offset; `null` clears on `PATCH`) on `POST /api/v1/capture`, `POST /api/v1/items` and `PATCH /api/v1/items/{id}`; item responses include it in UTC. Invalid, offset-less or past values get `422`.
+- Upgrading: schema version 12 adds a nullable `items.expires_at` column and an index, after the usual pre-migration backup. Existing items are unchanged. The browser extension, email and chat capture do not set expirations in this version.
+
 ## 0.3.2 - 2026-12-29
 
 ### Linked items on cards

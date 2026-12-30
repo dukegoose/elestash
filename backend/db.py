@@ -6,13 +6,14 @@ import re
 import secrets
 import sqlite3
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -131,6 +132,10 @@ SCHEMA_V7 = """
 CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
   (COALESCE(position, -julianday(created_at))), id DESC);
 """
+V12_COLS = {"items": {"expires_at": "TEXT"}}  # UTC, NULL = never expires
+SCHEMA_V12 = """
+CREATE INDEX IF NOT EXISTS idx_items_expires_at ON items(expires_at) WHERE expires_at IS NOT NULL AND deleted_at IS NULL;
+"""
 V9_COLS = {"reminders": {"recurrence": "TEXT", "channels": "TEXT"}}  # JSON rule / ordered channel list
 V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
            "tags": {"trigger_keywords": "TEXT"}}
@@ -179,11 +184,36 @@ TRASH_DAYS = 30
 _SEG = r"[A-Za-z][\w-]{0,39}"
 HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
 ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "done", "archived", "local_only",
-             "processing_status", "meta", "parent_id", "color", "color_target"}
+             "processing_status", "meta", "parent_id", "color", "color_target", "expires_at"}
 
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def expiry_utc(value, tz: str = "UTC") -> str:
+    """API expires_at -> stored UTC string. YYYY-MM-DD expires at the start of the NEXT day in `tz`; an ISO timestamp
+    must carry an offset. Raises ValueError for anything else or a time that is not in the future."""
+    if not isinstance(value, str):
+        raise ValueError("expires_at must be a date (YYYY-MM-DD) or an ISO timestamp with a timezone")
+    value = value.strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            try:
+                zone = ZoneInfo(tz or "UTC")
+            except (ZoneInfoNotFoundError, ValueError):
+                zone = UTC
+            dt = datetime.combine(date.fromisoformat(value) + timedelta(days=1), time(0), zone)
+        else:
+            dt = datetime.fromisoformat(value)
+            if dt.tzinfo is None:
+                raise ValueError
+    except (ValueError, OverflowError):
+        raise ValueError("expires_at must be a date (YYYY-MM-DD) or an ISO timestamp with a timezone") from None
+    out = dt.astimezone(UTC).replace(microsecond=0).isoformat(timespec="seconds")
+    if out <= now_iso():
+        raise ValueError("expires_at must be in the future")
+    return out
 
 
 def norm_keywords(words) -> list[str]:
@@ -220,7 +250,7 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
     return tags
 
 
-_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target"
+_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target, expires_at"
 _FULL = "i." + _COLS.replace(", ", ", i.").replace("body,", "body, i.content,", 1)  # no embedding: _hydrate drops it
 _LIST = _FULL.replace("i.content", "substr(i.content, 1, 300) AS content")
 
@@ -278,6 +308,9 @@ class Repo:
                 for st in _stmts(SCHEMA_V10):
                     c.execute(st)
                 for st in _stmts(SCHEMA_V11):
+                    c.execute(st)
+                self._add_cols(V12_COLS)
+                for st in _stmts(SCHEMA_V12):
                     c.execute(st)
                 c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -699,13 +732,13 @@ class Repo:
         return r["user_id"] if r else None
 
     def create_item(self, uid, *, title="", body="", kind="note", url=None, source="web", local_only=False,
-                    status="ready", parent_id=None, checklist: list[str] | None = None) -> int:
+                    status="ready", parent_id=None, checklist: list[str] | None = None, expires_at=None) -> int:
         if parent_id is not None and not self.owns(uid, parent_id):
             raise ValueError("parent item not found")
         ts = now_iso()
         with self.tx():
-            iid = self.x("INSERT INTO items(user_id,parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at)"
-                         " VALUES(?,?,?,?,?,?,?,?,?,?,?)", uid, parent_id, title, body, kind, url, source, int(local_only), status, ts, ts)
+            iid = self.x("INSERT INTO items(user_id,parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at,expires_at)"
+                         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", uid, parent_id, title, body, kind, url, source, int(local_only), status, ts, ts, expires_at)
             for pos, t in enumerate(checklist or []):
                 self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, t, pos)
         return iid
@@ -1038,8 +1071,10 @@ class Repo:
             if not self.all_owned(uid, [r["id"] for r in recs]):
                 return False
             for r in recs:
-                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=? WHERE id=? AND user_id=?",
-                       int(r["archived"]), r["deleted_at"], now_iso(), r["id"], uid)
+                # only when this undo brings the item back out of Trash: a date that passed meanwhile is dropped
+                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=?, "
+                       "expires_at=CASE WHEN deleted_at IS NOT NULL AND ? IS NULL AND expires_at<=? THEN NULL ELSE expires_at END "
+                       "WHERE id=? AND user_id=?", int(r["archived"]), r["deleted_at"], now_iso(), r["deleted_at"], now_iso(), r["id"], uid)
                 for n in r["added_tags"]:
                     self.n("DELETE FROM item_tags WHERE item_id=? AND auto=0 AND tag_id IN (SELECT id FROM tags WHERE user_id=? AND name=?)",
                            r["id"], uid, norm_tag(n))
@@ -1051,7 +1086,14 @@ class Repo:
         return self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), iid, uid) > 0
 
     def restore(self, uid, iid) -> bool:
-        return self.n("UPDATE items SET deleted_at=NULL WHERE id=? AND user_id=? AND deleted_at IS NOT NULL", iid, uid) > 0
+        # a date that passed while in Trash is dropped, so the item is not re-trashed on the next tick
+        return self.n("UPDATE items SET deleted_at=NULL, expires_at=CASE WHEN expires_at<=? THEN NULL ELSE expires_at END "
+                      "WHERE id=? AND user_id=? AND deleted_at IS NOT NULL", now_iso(), iid, uid) > 0
+
+    def expire_due(self) -> int:
+        """Move every user's overdue items to Trash (scheduler only); idempotent. Clears expires_at so a restore keeps the item."""
+        return self.n("UPDATE items SET deleted_at=?, expires_at=NULL WHERE expires_at IS NOT NULL AND expires_at<=? AND deleted_at IS NULL",
+                      now_iso(), now_iso())
 
     def hard_delete(self, uid, ids) -> list[str]:
         """Delete the user's items; returns stored filenames of their assets for the caller to unlink."""
@@ -1152,7 +1194,8 @@ class Repo:
     def due_reminders(self, now):
         """Every enabled user's due reminders (scheduler only); each row carries its owner in user_id."""
         return self.q("SELECT r.* FROM reminders r JOIN users u ON u.id=r.user_id WHERE u.disabled=0 AND r.status='pending' "
-                      "AND r.due_at<=? ORDER BY r.due_at", now)
+                      "AND r.due_at<=? "
+                      "AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id=r.item_id AND i.deleted_at IS NOT NULL) ORDER BY r.due_at", now)
 
     # ---- push subscriptions (#46); every method is scoped by uid ----
     def add_push_sub(self, uid, endpoint, p256dh, auth, ua="") -> int:

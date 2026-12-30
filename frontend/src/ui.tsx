@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bell, ChevronLeft, ChevronRight, Monitor, Moon, Sun, X } from "lucide-react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Bell, Hourglass, ChevronLeft, ChevronRight, Monitor, Moon, Sun, X } from "lucide-react";
 import { meaningfulTitle } from "./titles";
 import { api, type Item } from "./api";
-import { applyTheme, getTheme, presets, type Theme } from "./util";
+import { applyTheme, getTheme, getUserTz, presets, type Theme } from "./util";
+import { dayIn, expiryPresets, shortDay } from "./expiry";
 
 // ---------- toast ----------
 type ToastT = { msg: string; action?: { label: string; run: () => void } };
@@ -84,6 +85,57 @@ export function ReminderButton({ onPick, label }: { onPick: (d: Date) => void; l
       {label ? <button className="btn" onClick={() => setOpen(!open)}><Bell size={15} />{label}</button>
         : <button className="icon-btn" aria-label="Remind me" title="Remind me" onClick={() => setOpen(!open)}><Bell size={18} /></button>}
       {open && <ReminderPicker onClose={() => setOpen(false)} onPick={(d) => { setOpen(false); onPick(d); }} />}
+    </span>
+  );
+}
+
+/** Picks an expiration day (YYYY-MM-DD in the account timezone) or null for Never. */
+export function ExpiryPicker({ current, onPick, onClose }: { current?: string | null; onPick: (day: string | null) => void; onClose: () => void }) {
+  const tz = getUserTz(), [custom, setCustom] = useState("");
+  const tomorrow = expiryPresets(tz)[0].day;
+  return (
+    <div className="card w-64 p-2 shadow-xl" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+      {expiryPresets(tz).map((p) => (
+        <button key={p.label} className="flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm hover:bg-sunk" onClick={() => onPick(p.day)}>
+          {p.label}<span className="tnum text-xs text-mute">{shortDay(p.day)}</span>
+        </button>
+      ))}
+      {current && <button className="flex min-h-11 w-full items-center rounded-lg px-3 text-left text-sm hover:bg-sunk" onClick={() => onPick(null)}>Never</button>}
+      <div className="mt-1 flex gap-2 border-t border-line p-2">
+        <input type="date" aria-label="Pick a date" min={dayIn(new Date(), tz)} className="input !min-h-9 !text-sm" value={custom} onChange={(e) => setCustom(e.target.value)} />
+        <button className="btn btn-primary" disabled={!custom} onClick={() => onPick(custom)}>Set</button>
+      </div>
+      <p className="px-2 pb-1 text-xs text-mute">Moves to Trash on this date. You can restore it for 30 days. Restoring keeps it permanently. Ends at midnight, {tz}.</p>
+    </div>
+  );
+}
+export function ExpiryButton({ current, onPick, label }: { current?: string | null; onPick: (day: string | null) => void; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !wrap.current || !pop.current) return;
+    const place = () => {
+      const b = wrap.current!.getBoundingClientRect();
+      const h = pop.current!.offsetHeight, w = pop.current!.offsetWidth;
+      const below = b.bottom + 8;
+      const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, b.top - h - 8);
+      const left = Math.min(Math.max(8, b.left), window.innerWidth - w - 8);
+      setPos({ top, left });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [open]);
+  return (
+    <span ref={wrap} className="relative inline-block">
+      {label ? <button className="btn" onClick={() => setOpen(!open)}><Hourglass size={15} />{label}</button>
+        : <button className="icon-btn inline-flex w-auto gap-1 px-2" aria-label="Set expiration" title="Expires" onClick={() => setOpen(!open)}><Hourglass size={18} /><span className="text-xs">Expires</span></button>}
+      {open && <div ref={pop} className="fixed z-40" style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: "hidden" }}>
+        <ExpiryPicker current={current} onClose={() => setOpen(false)} onPick={(d) => { setOpen(false); onPick(d); }} />
+      </div>}
     </span>
   );
 }
