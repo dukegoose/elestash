@@ -3,8 +3,9 @@ import { Download, Link2, Lock, LockOpen, X } from "lucide-react";
 import { api, type Item, type PageInfo, type Reminder, type Suggestions } from "./api";
 import { Checklist, LinkCard, Media, StatusBadge } from "./Card";
 import { ColorPicker } from "./Layouts";
-import { ReminderButton, useToast } from "./ui";
-import { errMsg, exact, when } from "./util";
+import { ExpiryButton, ReminderButton, useToast } from "./ui";
+import { lastDay, shortDay } from "./expiry";
+import { errMsg, exact, getUserTz, when } from "./util";
 import { isPlainNote, meaningfulTitle, shortLabel } from "./titles";
 
 type Tab = "details" | "text";
@@ -109,6 +110,16 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                 <LinkCard item={item} />
                 <BrowserMeta meta={item.meta?.browser} />
                 <Media item={item} full />
+                {item.assets.some((a) => a.mime.startsWith("image/") && a.ocr_text?.trim()) && (
+                  <details className="rounded-xl bg-sunk p-3 text-sm">
+                    <summary className="cursor-pointer font-medium text-mute">Recognized text</summary>
+                    <div className="mt-2 space-y-2">
+                      {item.assets.filter((a) => a.mime.startsWith("image/") && a.ocr_text?.trim()).map((a) => (
+                        <p key={a.id} className="whitespace-pre-wrap break-words leading-5 [overflow-wrap:anywhere]">{a.ocr_text}</p>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 {sug && (sug.tags.length > 0 || sug.pages.length > 0 || sug.reminder) && (
                   <section aria-label="Suggestions" className="card space-y-2 p-4">
                     <h3 className="text-sm font-semibold text-mute">Suggestions</h3>
@@ -176,6 +187,9 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                   </Row>
                   <Row label="Reminder" hint={rem.length ? rem.map((r) => when(r.due_at)).join(", ") : "None"}>
                     <ReminderButton label="Add" onPick={remind} />
+                  </Row>
+                  <Row label="Expires" hint={item.expires_at ? `Moves to Trash after ${shortDay(lastDay(item.expires_at, getUserTz()))}` : "Never"}>
+                    <ExpiryButton label={item.expires_at ? "Change" : "Set"} current={item.expires_at} onPick={(d) => run(api.patch(item.id, { expires_at: d }))} />
                   </Row>
                 </div>
                 {item.assets.length > 0 && (

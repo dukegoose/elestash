@@ -24,12 +24,13 @@ class PrefsIn(BaseModel):
     digest_enabled: bool | None = None
     digest_hour: int | None = None  # local hour 0-23
     digest_channel: str | None = None  # chat | email
+    ocr_enabled: bool | None = None  # recognize text in this user's images
 
 
 def _view(state, p: Principal):
     """Preferences are per user. Server-wide connector config is only included for the administrator."""
     out = {"theme": "system", "timezone": "UTC", "preferences": {}, "default_reminder_time": "09:00", "delivery_channels": None,
-           "digest_enabled": False, "digest_hour": 8, "digest_channel": "chat", **state.repo.prefs(p.user_id),
+           "digest_enabled": False, "digest_hour": 8, "digest_channel": "chat", "ocr_enabled": True, **state.repo.prefs(p.user_id),
            "ai_enabled": bool(connector_config(state, "ai")["enabled"]),  # flags only; provider details stay admin-only
            "chat_enabled": {n: bool(connector_config(state, n)["enabled"]) for n in ("telegram", "slack")}}
     if p.is_admin and p.via == "cookie":
@@ -63,8 +64,11 @@ def put_settings(body: PrefsIn, p: Principal = Depends(require("admin")), state:
     if body.preferences is not None and len(json.dumps(body.preferences)) > 16 * 1024:
         raise HTTPException(422, "preferences too large (16 KB max)")
     cur = state.repo.prefs(p.user_id)
+    was_on = cur.get("ocr_enabled", True)
     cur.update(body.model_dump(exclude_none=True))
     state.repo.set_prefs(p.user_id, cur)
+    if state.worker and cur.get("ocr_enabled", True) and not was_on and state.settings.ocr_backfill:
+        state.worker.submit_backfill(p.user_id)  # re-enabled: resume unfinished work
     return _view(state, p)
 
 

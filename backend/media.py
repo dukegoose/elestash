@@ -2,9 +2,13 @@
 import glob
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
+import logging
 import threading
+from typing import NamedTuple
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -16,6 +20,10 @@ MAX_VIDEO_MINUTES = 60  # shortcut: fixed duration cap for video links; make con
 VIDEO_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vimeo.com")
 TEXT_EXTS = {"txt", "md", "csv", "json"}
 MAX_TEXT_CHARS = 200_000
+OCR_EXTS = {"jpg", "jpeg", "png", "webp"}
+OCR_MAX_PIXELS = 40_000_000
+OCR_MAX_DIM = 3000
+log = logging.getLogger("elestash.media")
 
 
 def is_video_url(url: str) -> bool:
@@ -165,3 +173,79 @@ def process_video_link(url: str, transcriber: Transcriber, max_mb: int) -> dict:
         except Exception as e:  # blocked / private / geo / network: keep URL + metadata, flag #needs-media
             res["error"] = str(e)[:300]
             return res
+
+
+# ---------- image text (Tesseract, run as a subprocess without a shell) ----------
+class OcrResult(NamedTuple):
+    status: str  # done | failed | unavailable
+    text: str = ""
+    error: str = ""
+
+
+def split_langs(langs: str) -> list[str]:
+    return [l.strip() for l in re.split(r"[+,]", langs) if l.strip()]
+
+
+def check_ocr(langs: str) -> bool:
+    """Startup check. False (with a warning) when Tesseract is not installed; ValueError when a requested language is missing."""
+    if not shutil.which("tesseract"):
+        log.warning("ELESTASH_OCR is on but `tesseract` was not found on PATH: image text search is disabled. Install tesseract-ocr or set ELESTASH_OCR=false.")
+        return False
+    out = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=30)
+    have = {l.strip() for l in (out.stdout + out.stderr).splitlines()[1:] if l.strip()}
+    missing = [l for l in split_langs(langs) if l not in have]
+    if missing or not split_langs(langs):
+        raise ValueError(f"ELESTASH_OCR_LANGS: Tesseract language data not installed for: {', '.join(missing) or langs!r}. "
+                         f"Installed: {', '.join(sorted(have)) or 'none'}. Install the matching tesseract-ocr-<lang> package or change ELESTASH_OCR_LANGS.")
+    return True
+
+
+def ocr_image(path, langs="eng", timeout=30, max_pixels=OCR_MAX_PIXELS, max_dim=OCR_MAX_DIM, max_chars=MAX_TEXT_CHARS) -> OcrResult:
+    """Never raises. JPEG/PNG/WebP only (first frame of animated files)."""
+    from PIL import Image, ImageOps
+    if not shutil.which("tesseract"):
+        return OcrResult("unavailable", error="tesseract not installed")
+    try:
+        with Image.open(path) as im:
+            if im.format not in ("JPEG", "PNG", "WEBP"):
+                return OcrResult("failed", error="unsupported image type")
+            if im.width * im.height > max_pixels:  # header only: nothing decoded yet
+                return OcrResult("failed", error=f"image too large ({im.width}x{im.height})")
+            im.seek(0)
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA", "P"):  # transparent screenshots: flatten onto white
+                im = im.convert("RGBA")
+                bg = Image.new("RGB", im.size, "white")
+                bg.paste(im, mask=im.getchannel("A"))
+                im = bg
+            im.thumbnail((max_dim, max_dim))
+            with tempfile.TemporaryDirectory() as td:
+                src = os.path.join(td, "in.png")
+                im.convert("L").save(src)
+                r = subprocess.run(["tesseract", src, "stdout", "-l", "+".join(split_langs(langs)) or "eng"], capture_output=True,
+                                   text=True, errors="replace", timeout=timeout, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+        if r.returncode != 0:
+            return OcrResult("failed", error=(r.stderr.strip() or f"tesseract exit {r.returncode}")[:200])
+        return OcrResult("done", r.stdout.strip()[:max_chars])
+    except subprocess.TimeoutExpired:
+        return OcrResult("failed", error=f"timed out after {timeout}s")
+    except Exception as e:  # corrupt/truncated files, decompression bombs, disk errors
+        return OcrResult("failed", error=f"{type(e).__name__}: {e}"[:200])
+
+
+# ---------- PDF first-page preview (pypdfium2 in its own process) ----------
+def render_pdf_preview(pdf_path, out_path, width=600, max_height=900, timeout=30) -> str | None:
+    """Render page 1 to a JPEG at out_path. Returns None on success, else a short error (and no file is left behind)."""
+    out = Path(out_path)
+    try:
+        r = subprocess.run([sys.executable, "-m", "backend.pdf_preview_worker", str(pdf_path), str(out), str(width), str(max_height)],
+                           capture_output=True, text=True, errors="replace", timeout=timeout, cwd=Path(__file__).resolve().parent.parent)
+        if r.returncode == 0 and out.is_file():
+            return None
+        err = (r.stderr.strip().splitlines() or [f"renderer exit {r.returncode}"])[-1][:200]
+    except subprocess.TimeoutExpired:
+        err = f"timed out after {timeout}s"
+    except Exception as e:
+        err = str(e)[:200]
+    out.unlink(missing_ok=True)
+    return err

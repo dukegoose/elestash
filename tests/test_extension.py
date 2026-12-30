@@ -237,7 +237,7 @@ TABLES = ("extension_pairing_codes", "extension_connections", "extension_capture
 
 def test_fresh_db(tmp_path):
     r = Repo(tmp_path / "f.db")
-    assert r.q1("PRAGMA user_version")["user_version"] == 11
+    assert r.q1("PRAGMA user_version")["user_version"] == 14
     names = {x["name"] for x in r.q("SELECT name FROM sqlite_master WHERE type='table'")}
     assert set(TABLES) <= names
     iid = r.kv_get("server:instance_id")
@@ -260,7 +260,7 @@ def test_v10_upgrade(tmp_path):
     r.conn.commit()
     r.close()
     r = Repo(p)
-    assert r.q1("PRAGMA user_version")["user_version"] == 11
+    assert r.q1("PRAGMA user_version")["user_version"] == 14
     assert r.get_item(uid, iid)["title"] == "keep" and r.kv_get("other") == {"a": 1}
     tok = r.api_token_by_hash("hh")
     assert tok["id"] == tid and tok["expires_at"] is None and not tok["paired"]  # old tokens: no expiry

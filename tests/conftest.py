@@ -11,6 +11,7 @@ from backend.main import create_app
 
 MODEL_CACHE = Path(__file__).resolve().parent.parent / ".pytest_cache" / "models"
 PW = "correct horse battery"
+SETUP_CODE = "test-setup-code-1234"
 
 
 class FakeEmbedder:
@@ -52,7 +53,13 @@ def no_network_update_check(monkeypatch):
 
 
 def make_settings(tmp_path, **kw):
+    kw.setdefault("setup_code", SETUP_CODE)
     return Settings(data_dir=tmp_path / "data", max_upload_mb=1, disable_background=True, _env_file=None, **kw)
+
+
+def setup_admin(c, username="admin", password=PW, code=SETUP_CODE):
+    """POST the first-run setup the way the web form does; returns the response."""
+    return c.post("/api/v1/auth/setup", json={"username": username, "password": password, "setup_code": code})
 
 
 @pytest.fixture
@@ -74,8 +81,7 @@ def anon(app):
 def client(app):
     """Logged-in admin (cookie session)."""
     c = TestClient(app)
-    r = c.post("/api/v1/auth/setup", json={"username": "admin", "password": PW})
-    assert r.status_code == 201
+    assert setup_admin(c).status_code == 201
     return c
 
 

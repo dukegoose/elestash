@@ -1,16 +1,16 @@
 from fastapi.testclient import TestClient
 
 from backend import security
-from .conftest import PW, bearer
+from .conftest import PW, bearer, setup_admin
 
 
 def test_first_run_setup_flow(anon):
     assert anon.get("/api/v1/auth/setup-status").json() == {"setup_required": True}
-    assert anon.post("/api/v1/auth/setup", json={"username": "a", "password": "short"}).status_code == 422
-    r = anon.post("/api/v1/auth/setup", json={"username": "a", "password": PW})
+    assert setup_admin(anon, "a", "short").status_code == 422
+    r = setup_admin(anon, "a")
     assert r.status_code == 201
     assert anon.get("/api/v1/auth/setup-status").json() == {"setup_required": False}
-    assert anon.post("/api/v1/auth/setup", json={"username": "b", "password": PW}).status_code == 409
+    assert setup_admin(anon, "b").status_code == 409
     assert anon.get("/api/v1/auth/me").json()["username"] == "a"
 
 
@@ -20,7 +20,7 @@ def test_password_is_argon2id(client, state):
 
 
 def test_cookie_flags(anon):
-    r = anon.post("/api/v1/auth/setup", json={"username": "a", "password": PW})
+    r = setup_admin(anon, "a")
     c = r.headers["set-cookie"].lower()
     assert "httponly" in c and "samesite=lax" in c and "secure" not in c
 
@@ -96,7 +96,7 @@ def test_secret_key_generated_and_persisted(tmp_path):
 
 
 def test_legacy_cookie_still_authenticates(client):
-    client.post("/api/v1/auth/setup", json={"username": "a", "password": "correct horse battery"})
+    setup_admin(client, "a")
     tok = client.cookies.get(security.SESSION_COOKIE)
     client.cookies.clear()
     client.cookies.set(security.LEGACY_SESSION_COOKIE, tok)
@@ -105,7 +105,7 @@ def test_legacy_cookie_still_authenticates(client):
 
 def test_setup_rejects_bad_username(anon):
     for bad in ("   ", "a b", "x/y"):
-        assert anon.post("/api/v1/auth/setup", json={"username": bad, "password": "correct horse battery"}).status_code == 422
+        assert setup_admin(anon, bad).status_code == 422
 
 
 def test_login_limiter_ignores_whitespace_and_case(client, app):

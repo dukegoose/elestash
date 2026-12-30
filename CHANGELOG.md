@@ -1,8 +1,35 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.3.2` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.4.0` (see `pyproject.toml`). The browser extension has its own version, `0.9.0`.
 
 ## Unreleased
+
+## 0.4.0 - 2026-12-29
+
+### Image text search and PDF previews
+- **Image text search (OCR)**: text in JPEG, PNG and WebP images is recognized locally with Tesseract and added to search. The item drawer shows it in a collapsed **Recognized text** section; your own note is unchanged. Existing images are processed in the background, newest first (disable with `ELESTASH_OCR_BACKFILL=false`). Settings → **Recognize text in images** (on by default) stops new recognition and backfill for your account; text already recognized stays searchable unless the item is deleted. Server switches: `ELESTASH_OCR`, `ELESTASH_OCR_LANGS`.
+- **PDF first-page previews**: cards show a page-1 preview above the file name, rendered locally with pypdfium2. Turn off with `ELESTASH_PDF_PREVIEWS=false`. API: `GET /api/v1/media/{asset_id}/preview`. With `sync=true`, OCR and previews are still queued asynchronously.
+- Upgrading runs a schema migration (version 14). Previews are deleted when an item is permanently deleted or the account is removed. The Docker image now includes Tesseract.
+
+### Data ownership and account safety
+- **Full library export**: Settings → Your data downloads one ZIP with `library.json`, a Markdown file per item, and the original files; optionally includes Trash. Needs your password (and two-factor code). API: `POST /api/v1/export`, then `GET /api/v1/export/{id}` (single use, expires after 10 minutes).
+- **Sign out everywhere**: ends all web sessions, optionally also revokes API tokens, extensions and push subscriptions. Email, Telegram and Slack saving connections are unaffected. API: `POST /api/v1/auth/logout-all`.
+- **Two-factor sign-in** (optional TOTP, 8 recovery codes): `POST /api/v1/auth/login/totp` and `/api/v1/auth/totp/*`. Secrets are encrypted with the server secret key, so backups must keep it. The administrator can **Reset 2FA** for a user; for the administrator run `docker exec <container> python -m backend.reset_totp <username>`. Upgrading adds three tables after the usual pre-migration backup; nobody has two-factor on by default.
+- **Permanent account deletion**: Settings → Delete account (non-administrators) removes the whole library, files, sessions, tokens, reminders, chat/email mappings and chat follow-up keys at once. Older server backups keep the data until removed. API: `DELETE /api/v1/auth/account`. Administrators cannot delete themselves in this release. Removing a user now also clears their `last:<id>:<source>` chat keys, and late background work can no longer recreate data for a removed user.
+
+### First-run setup protection
+- A fresh install now requires a one-time setup code to create the administrator account, so someone who reaches the page first cannot take it. Elestash prints a random code in the container log at startup (`docker logs elestash`; in Portainer, Containers → elestash → Logs). A restart before setup finishes prints a new code.
+- Automated installs can set `ELESTASH_SETUP_CODE` (12 to 256 characters). It is never logged. There is no option to turn the check off.
+- The setup screen has a new "Setup code" field. Wrong codes get `403`; 5 wrong attempts per 5 minutes per client address get `429`. The code is held in memory only and stops working once the administrator exists.
+- API: `POST /api/v1/auth/setup` now requires `setup_code`. `GET /api/v1/auth/setup-status` and login are unchanged.
+- Existing installs: no action needed, no code is generated, and no migration runs.
+
+### Note expiration dates
+- Any item (note, link, checklist, image, voice note, video or file) can have an optional expiration date. Nothing expires by default. At the end of the chosen day in your saved timezone, the item moves to Trash and stays recoverable for the usual 30 days; it is never deleted permanently on that day. Only that item is affected, not linked items.
+- Set it from the new **Expires** hourglass beside the reminder button in the composer (Tomorrow, In 1 week, In 1 month, or a date) and from the **Expires** row in an open item; **Never** removes it. Cards show a small hourglass and date, in the accent color during the final 24 hours. There are no warning notifications yet.
+- Restoring an expired item keeps it permanently. A date that passes while an item is already in Trash is dropped on restore (also for bulk undo). Reminders for items in Trash no longer fire.
+- API: `expires_at` (date `YYYY-MM-DD` or ISO timestamp with offset; `null` clears on `PATCH`) on `POST /api/v1/capture`, `POST /api/v1/items` and `PATCH /api/v1/items/{id}`; item responses include it in UTC. Invalid, offset-less or past values get `422`.
+- Upgrading: schema version 12 adds a nullable `items.expires_at` column and an index, after the usual pre-migration backup. Existing items are unchanged. The browser extension, email and chat capture do not set expirations in this version.
 
 ## 0.3.2 - 2026-12-29
 

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
-import { api, type Item, type Tag } from "./api";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Hourglass, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
+import { api, type Asset, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
 import { colorStyle } from "./Layouts";
-import { ago, bytes, errMsg, exact, host } from "./util";
+import { ago, bytes, errMsg, exact, getUserTz, host, when } from "./util";
+import { expiresSoon, lastDay, shortDay } from "./expiry";
 import { cardHeading, cardText, domain, isSelection, meaningfulTitle, previewTitle, repeatsProperty, shortLabel, sourceLabel } from "./titles";
 
 export const tagStyle = (c: string) => ({ background: c + "26", color: c });
@@ -35,6 +36,14 @@ export function StatusBadge({ item }: { item: Item }) {
     return <span className="pill text-accent">{media ? "Transcribing…" : "Processing…"}</span>;
   if (item.processing_status === "error") return <span className="pill text-[var(--danger)]">Failed</span>;
   return media ? <span className="pill text-[#34C759]">Ready</span> : null;
+}
+
+/** Page-1 preview above the PDF filename row; hides itself if the image fails to load. */
+function PdfPreview({ a }: { a: Asset }) {
+  const [bad, setBad] = useState(false);
+  if (!a.has_preview || !a.preview_url || bad) return null;
+  return <img src={a.preview_url} alt={`First page of ${a.filename}`} loading="lazy" onError={() => setBad(true)}
+    className="max-h-72 w-full rounded-xl border border-line bg-white object-cover object-top" />;
 }
 
 export function Media({ item, full }: { item: Item; full?: boolean }) {
@@ -69,9 +78,12 @@ export function Media({ item, full }: { item: Item; full?: boolean }) {
           ) : a.mime === "application/pdf" && full ? (
             <PdfViewer key={a.id} url={a.url} />
           ) : (
-            <a key={a.id} href={a.url} download={a.filename} onClick={(e) => e.stopPropagation()} className="flex items-center gap-2.5 rounded-xl bg-sunk p-3 text-sm">
+            <div key={a.id} className="flex flex-col gap-2">
+              {a.mime === "application/pdf" && <PdfPreview a={a} />}
+            <a href={a.url} download={a.filename} onClick={(e) => e.stopPropagation()} className="flex items-center gap-2.5 rounded-xl bg-sunk p-3 text-sm">
               <FileText size={18} className="shrink-0 text-mute" /><span className="min-w-0 truncate">{a.filename}</span><span className="tnum ml-auto shrink-0 text-xs text-mute">{bytes(a.size)}</span>
             </a>
+            </div>
           ))}
       </div>
       {box !== null && <Lightbox item={item} start={box} onClose={() => setBox(null)} />}
@@ -281,6 +293,8 @@ export function ItemCard({ item, q, compact, roomy, onOpen, onChange, onGone, on
     browserImage ? <a key="s" href={item.url!} target="_blank" rel="noopener noreferrer" aria-label={`Source: ${(item.meta?.title as string) || domain(item.url)}`} onClick={(e) => e.stopPropagation()} className="text-accent hover:underline">{domain(item.url)}</a> : src ? <span key="s">{src}</span> : null,
     item.pinned ? <span key="p" className="inline-flex items-center gap-0.5 text-accent"><Pin size={11} />Pinned</span> : null,
     item.done ? <span key="n" className="inline-flex items-center gap-0.5 text-accent"><Check size={12} />Done</span> : null,
+    item.expires_at && !trashed ? (() => { const t = `Moves to Trash ${when(item.expires_at)}`;
+      return <span key="x" title={t} aria-label={t} className={`inline-flex items-center gap-0.5 ${expiresSoon(item.expires_at) ? "text-accent" : ""}`}><Hourglass size={11} aria-hidden="true" />{shortDay(lastDay(item.expires_at, getUserTz()))}</span>; })() : null,
     item.local_only ? <span key="l" className="inline-flex items-center gap-0.5"><Lock size={11} />Local</span> : null,
     st ? <span key="st" className={st.c}>{st.t}</span> : null,
     mt ? <span key="m" className="text-accent">{mt}</span> : null,

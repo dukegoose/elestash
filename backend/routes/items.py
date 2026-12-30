@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import security, search
-from ..db import extract_hashtags
+from ..db import expiry_utc, extract_hashtags
 from ..deps import Principal, get_state, require
 from ..service import AppState, capture_item, ignore_suggestion, parse_checklist, suggestions, sync_auto_tags
 
@@ -65,7 +65,7 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         _check_text(str(form.get("text") or ""))
         return dict(text=str(form.get("text") or ""), url=form.get("url") or None, title=form.get("title") or None, tags=tags,
                     source=str(form.get("source") or "web"), local_only=str(form.get("local_only", "")).lower() in ("1", "true", "yes"),
-                    kind=form.get("kind") or None, files=files,
+                    kind=form.get("kind") or None, files=files, expires_at=form.get("expires_at") or None,
                     pages=[str(x) for x in form.getlist("pages")])
     try:
         j = await request.json()
@@ -77,12 +77,21 @@ async def _parse_capture(request: Request, state: AppState) -> dict:
         tags = [t for t in re.split(r"[,\s]+", tags) if t]
     _check_text(str(j.get("text") or ""))
     return dict(text=str(j.get("text") or ""), url=j.get("url"), title=j.get("title"), tags=tags, source=str(j.get("source") or "web"),
-                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[],
+                local_only=bool(j.get("local_only")), kind=j.get("kind"), files=[], expires_at=j.get("expires_at"),
                 pages=[str(x) for x in j.get("pages") or []] if isinstance(j.get("pages"), list) else [])
+
+
+def _expiry(state, uid, value):
+    try:
+        return expiry_utc(value, user_tz(state, uid))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 async def _capture(request: Request, sync: bool, state: AppState, uid: int):
     args = await _parse_capture(request, state)
+    if args["expires_at"] is not None:
+        args["expires_at"] = _expiry(state, uid, args["expires_at"])
     try:
         return await run_in_threadpool(lambda: capture_item(state, uid, sync=sync, **args))
     except security.UploadError as e:
@@ -286,6 +295,7 @@ class ItemPatch(BaseModel):
     tags: list[str] | None = None
     color: str | None = Field(None, max_length=20)  # "" or null clears
     color_target: str | None = Field(None, pattern="^(card|text|border)$")
+    expires_at: str | None = Field(None, max_length=40)  # date or timestamp with offset; null clears
 
 
 @router.patch("/items/{iid}")
@@ -295,8 +305,10 @@ def patch_item(iid: int, body: ItemPatch, sync: bool = False, p: Principal = Dep
     fields = body.model_dump(exclude_unset=True, exclude={"tags"})
     if "body" in fields and it["kind"] == "checklist":
         raise HTTPException(422, "edit checklist rows via /checklist, or convert to a note first")
-    if any(v is None for k, v in fields.items() if k != "color"):
+    if any(v is None for k, v in fields.items() if k not in ("color", "expires_at")):
         raise HTTPException(422, "null not allowed")
+    if fields.get("expires_at") is not None:
+        fields["expires_at"] = _expiry(state, p.user_id, fields["expires_at"])
     if "color" in fields and fields["color"] is None:
         fields["color"] = ""
     try:
@@ -327,7 +339,11 @@ def delete_item(iid: int, p: Principal = Depends(require("admin")), state: AppSt
 def restore_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     if not state.repo.restore(p.user_id, iid):
         raise HTTPException(404, "item not in trash")
-    return state.repo.get_item(p.user_id, iid)
+    item = state.repo.get_item(p.user_id, iid)
+    if state.worker:  # resume OCR / previews that were skipped while in Trash
+        for a in item["assets"]:
+            state.worker.submit_asset(a["id"])
+    return item
 
 
 @router.delete("/items/{iid}/permanent")
@@ -454,3 +470,13 @@ def get_media(asset_id: str, p: Principal = Depends(require("read")), state: App
     disp = "inline" if a["mime"].startswith(INLINE) else "attachment"
     return FileResponse(path, media_type=a["mime"], filename=a["original_name"], content_disposition_type=disp,
                         headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+
+@router.get("/media/{asset_id}/preview")
+def get_media_preview(asset_id: str, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    a = state.repo.get_asset(p.user_id, asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
+    name = a and state.repo.asset_proc(asset_id).get("preview_filename")
+    path = state.settings.preview_dir / name if name else None
+    if not path or not path.is_file() or state.settings.preview_dir.resolve() not in path.resolve().parents:
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})

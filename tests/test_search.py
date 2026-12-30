@@ -72,11 +72,11 @@ def test_semantic_search_zero_keyword_overlap(tmp_path):
     from fastapi.testclient import TestClient
     from backend.main import create_app
     from backend.search import Embedder
-    from .conftest import FakeTranscriber, PW, make_settings
+    from .conftest import FakeTranscriber, PW, make_settings, setup_admin
     s = make_settings(tmp_path)
     app = create_app(s, embedder=Embedder(s.embed_model, MODEL_CACHE), transcriber=FakeTranscriber())
     c = TestClient(app)
-    c.post("/api/v1/auth/setup", json={"username": "a", "password": PW})
+    setup_admin(c, "a")
     post = lambda t: c.post("/api/v1/capture?sync=true", json={"text": t}).json()
     passport = post("Renew my passport before the trip to Japan next spring")
     post("Banana bread recipe: three ripe bananas, walnuts and brown sugar")

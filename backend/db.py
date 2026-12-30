@@ -6,13 +6,14 @@ import re
 import secrets
 import sqlite3
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 14
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -90,6 +91,13 @@ def _stmts(script: str):
             buf = ""
 
 
+PREVIEW_PREFIX = "preview:"  # marks a previews-dir name in the file lists returned by hard_delete / remove_user
+
+
+def PREVIEW_PREFIX_LIST(rows) -> list[str]:
+    return [PREVIEW_PREFIX + r["f"] for r in rows if r["f"]]
+
+
 def prefs_key(uid: int) -> str:
     return f"prefs:{uid}"
 
@@ -130,6 +138,26 @@ SORT_KEY = "COALESCE(i.position, -julianday(i.created_at))"
 SCHEMA_V7 = """
 CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archived, pinned DESC,
   (COALESCE(position, -julianday(created_at))), id DESC);
+"""
+V12_COLS = {"items": {"expires_at": "TEXT"}}  # UTC, NULL = never expires
+SCHEMA_V12 = """
+CREATE INDEX IF NOT EXISTS idx_items_expires_at ON items(expires_at) WHERE expires_at IS NOT NULL AND deleted_at IS NULL;
+"""
+# v14 = image text search and PDF previews. preview_filename lives in <data_dir>/previews and is never sent to clients.
+SCHEMA_V14 = """
+CREATE TABLE IF NOT EXISTS asset_processing(asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+  ocr_status TEXT, ocr_text TEXT, ocr_error TEXT, preview_status TEXT, preview_filename TEXT, preview_error TEXT, updated_at TEXT);
+"""
+# v13 = two-factor sign-in. user ids are INTEGER (as users.id), so the FKs are too.
+SCHEMA_V13 = """
+CREATE TABLE IF NOT EXISTS user_totp(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, secret_enc TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0, pending_expires_at TEXT, last_step INTEGER, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS totp_recovery(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL, used_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_totp_recovery_user ON totp_recovery(user_id, code_hash);
+CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, failed_attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_login_challenges_user ON login_challenges(user_id);
 """
 V9_COLS = {"reminders": {"recurrence": "TEXT", "channels": "TEXT"}}  # JSON rule / ordered channel list
 V8_COLS = {"checklist_items": {"parent_id": "INTEGER REFERENCES checklist_items(id) ON DELETE CASCADE"},
@@ -179,11 +207,36 @@ TRASH_DAYS = 30
 _SEG = r"[A-Za-z][\w-]{0,39}"
 HASHTAG_RE = re.compile(rf"(?<![\w&/#])#({_SEG}(?:/{_SEG}){{0,4}})")
 ITEM_COLS = {"title", "body", "content", "kind", "url", "source", "pinned", "done", "archived", "local_only",
-             "processing_status", "meta", "parent_id", "color", "color_target"}
+             "processing_status", "meta", "parent_id", "color", "color_target", "expires_at"}
 
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def expiry_utc(value, tz: str = "UTC") -> str:
+    """API expires_at -> stored UTC string. YYYY-MM-DD expires at the start of the NEXT day in `tz`; an ISO timestamp
+    must carry an offset. Raises ValueError for anything else or a time that is not in the future."""
+    if not isinstance(value, str):
+        raise ValueError("expires_at must be a date (YYYY-MM-DD) or an ISO timestamp with a timezone")
+    value = value.strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            try:
+                zone = ZoneInfo(tz or "UTC")
+            except (ZoneInfoNotFoundError, ValueError):
+                zone = UTC
+            dt = datetime.combine(date.fromisoformat(value) + timedelta(days=1), time(0), zone)
+        else:
+            dt = datetime.fromisoformat(value)
+            if dt.tzinfo is None:
+                raise ValueError
+    except (ValueError, OverflowError):
+        raise ValueError("expires_at must be a date (YYYY-MM-DD) or an ISO timestamp with a timezone") from None
+    out = dt.astimezone(UTC).replace(microsecond=0).isoformat(timespec="seconds")
+    if out <= now_iso():
+        raise ValueError("expires_at must be in the future")
+    return out
 
 
 def norm_keywords(words) -> list[str]:
@@ -220,7 +273,7 @@ def auto_tags_for(kind: str, source: str, url: str | None) -> list[str]:
     return tags
 
 
-_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target"
+_COLS = "id, user_id, parent_id, title, body, kind, url, source, pinned, done, archived, local_only, processing_status, meta, created_at, updated_at, deleted_at, position, color, color_target, expires_at"
 _FULL = "i." + _COLS.replace(", ", ", i.").replace("body,", "body, i.content,", 1)  # no embedding: _hydrate drops it
 _LIST = _FULL.replace("i.content", "substr(i.content, 1, 300) AS content")
 
@@ -278,6 +331,13 @@ class Repo:
                 for st in _stmts(SCHEMA_V10):
                     c.execute(st)
                 for st in _stmts(SCHEMA_V11):
+                    c.execute(st)
+                self._add_cols(V12_COLS)
+                for st in _stmts(SCHEMA_V12):
+                    c.execute(st)
+                for st in _stmts(SCHEMA_V13):
+                    c.execute(st)
+                for st in _stmts(SCHEMA_V14):
                     c.execute(st)
                 c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -389,16 +449,18 @@ class Repo:
     def _flags(u):
         if u:
             u["is_admin"], u["disabled"] = bool(u["is_admin"]), bool(u["disabled"])
+            if "totp_enabled" in u:
+                u["totp_enabled"] = bool(u["totp_enabled"])
         return u
 
     def get_user(self, uid):
-        return self._flags(self.q1("SELECT id,username,created_at,is_admin,disabled FROM users WHERE id=?", uid))
+        return self._flags(self.q1("SELECT id,username,created_at,is_admin,disabled,EXISTS(SELECT 1 FROM user_totp t WHERE t.user_id=users.id AND t.enabled=1) AS totp_enabled FROM users WHERE id=?", uid))
 
     def get_user_pw(self, uid):
         return self.q1("SELECT * FROM users WHERE id=?", uid)
 
     def list_users(self):
-        users = self.q("SELECT id,username,created_at,is_admin,disabled FROM users ORDER BY id")
+        users = self.q("SELECT id,username,created_at,is_admin,disabled,EXISTS(SELECT 1 FROM user_totp t WHERE t.user_id=users.id AND t.enabled=1) AS totp_enabled FROM users ORDER BY id")
         for u in users:
             self._flags(u)
             u["mappings"] = self.mappings(u["id"])
@@ -408,18 +470,30 @@ class Repo:
         with self.tx():
             self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
             self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
 
     def reset_password(self, uid, pw_hash):
         """Admin reset: new password, all sessions ended, API tokens revoked."""
         with self.tx():
             self.x("UPDATE users SET password_hash=? WHERE id=?", pw_hash, uid)
             self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
             self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
+
+    def logout_all(self, uid, integrations: bool):
+        """End every web session; optionally also revoke API tokens and drop pairing codes and push subscriptions."""
+        with self.tx():
+            self.x("DELETE FROM sessions WHERE user_id=?", uid)
+            if integrations:
+                self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
+                for t in ("extension_pairing_codes", "push_subscriptions"):
+                    self.x(f"DELETE FROM {t} WHERE user_id=?", uid)
 
     def set_disabled(self, uid, disabled: bool):
         with self.tx():
             self.x("UPDATE users SET disabled=? WHERE id=?", int(disabled), uid)
             if disabled:
+                self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
                 self.x("DELETE FROM sessions WHERE user_id=?", uid)
                 self.x("UPDATE api_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", now_iso(), uid)
 
@@ -428,17 +502,80 @@ class Repo:
         with self.tx():
             files = [r["stored_name"] for r in self.q("SELECT a.stored_name FROM assets a JOIN items i ON i.id=a.item_id "
                                                       "WHERE i.user_id=?", uid)]
+            files += PREVIEW_PREFIX_LIST(self.q("SELECT p.preview_filename f FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                "JOIN items i ON i.id=a.item_id WHERE i.user_id=?", uid))
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
             self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
             self.x("DELETE FROM kv WHERE key=?", f"digest:{uid}")
+            self.x("DELETE FROM kv WHERE key LIKE ?", f"last:{uid}:%")  # chat capture follow-up targets
             self.x("DELETE FROM users WHERE id=?", uid)
         self._emb_drop(uid)
         return files
 
     def purge_expired_auth(self) -> int:
         now = now_iso()
-        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM extension_pairing_codes WHERE expires_at<?", now)
+        return self.n("DELETE FROM sessions WHERE expires_at<?", now) + self.n("DELETE FROM pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM extension_pairing_codes WHERE expires_at<?", now) + self.n("DELETE FROM login_challenges WHERE expires_at<?", now)
+
+    # ---- two-factor ----
+    def totp_row(self, uid):
+        return self.q1("SELECT * FROM user_totp WHERE user_id=?", uid)
+
+    def totp_begin(self, uid, secret_enc, expires_at):
+        """Store a pending (not yet enabled) secret; replaces an earlier pending one. Caller has checked it is not enabled."""
+        self.x("INSERT INTO user_totp(user_id,secret_enc,enabled,pending_expires_at,last_step,updated_at) VALUES(?,?,0,?,NULL,?) "
+               "ON CONFLICT(user_id) DO UPDATE SET secret_enc=excluded.secret_enc, pending_expires_at=excluded.pending_expires_at, "
+               "last_step=NULL, updated_at=excluded.updated_at WHERE enabled=0", uid, secret_enc, expires_at, now_iso())
+
+    def totp_claim_step(self, uid, step) -> bool:
+        """Atomic replay guard: True only for the first use of a step newer than any accepted before."""
+        return self.n("UPDATE user_totp SET last_step=? WHERE user_id=? AND enabled=1 AND (last_step IS NULL OR last_step<?)", step, uid, step) == 1
+
+    def totp_enable(self, uid, step, code_hashes, keep_session=None) -> bool:
+        with self.tx():
+            if self.n("UPDATE user_totp SET enabled=1, pending_expires_at=NULL, last_step=?, updated_at=? WHERE user_id=? AND enabled=0",
+                      step, now_iso(), uid) != 1:
+                return False
+            self.set_recovery(uid, code_hashes)
+            self.x("DELETE FROM login_challenges WHERE user_id=?", uid)
+            self.x("DELETE FROM sessions WHERE user_id=? AND token_hash IS NOT ?", uid, keep_session)
+        return True
+
+    def set_recovery(self, uid, code_hashes):
+        with self.tx():
+            self.x("DELETE FROM totp_recovery WHERE user_id=?", uid)
+            for h in code_hashes:
+                self.x("INSERT INTO totp_recovery(user_id,code_hash) VALUES(?,?)", uid, h)
+
+    def consume_recovery(self, uid, code_hash) -> bool:
+        return self.n("UPDATE totp_recovery SET used_at=? WHERE id=(SELECT id FROM totp_recovery WHERE user_id=? AND code_hash=? AND used_at IS NULL LIMIT 1) "
+                      "AND used_at IS NULL", now_iso(), uid, code_hash) == 1
+
+    def totp_reset(self, uid, end_sessions=False):
+        """Remove two-factor entirely (disable / admin reset / local CLI) and drop pending sign-ins."""
+        with self.tx():
+            for t in ("user_totp", "totp_recovery", "login_challenges") + (("sessions",) if end_sessions else ()):
+                self.x(f"DELETE FROM {t} WHERE user_id=?", uid)
+
+    def create_challenge(self, token_hash, uid, expires_at):
+        self.x("INSERT INTO login_challenges VALUES(?,?,?,0,?)", token_hash, uid, expires_at, now_iso())
+
+    def get_challenge(self, token_hash):
+        r = self.q1("SELECT * FROM login_challenges WHERE token_hash=?", token_hash)
+        if r and r["expires_at"] < now_iso():
+            self.delete_challenge(token_hash)
+            return None
+        return r
+
+    def challenge_attempt(self, token_hash) -> bool:
+        """Reserve one of the 5 tries before checking the code, so parallel guesses cannot exceed the cap."""
+        return self.n("UPDATE login_challenges SET failed_attempts=failed_attempts+1 WHERE token_hash=? AND failed_attempts<5", token_hash) == 1
+
+    def prune_challenge(self, token_hash):
+        self.x("DELETE FROM login_challenges WHERE token_hash=? AND failed_attempts>=5", token_hash)
+
+    def delete_challenge(self, token_hash) -> bool:
+        return self.n("DELETE FROM login_challenges WHERE token_hash=?", token_hash) == 1
 
     def create_session(self, token_hash, uid, expires_at):
         self.x("INSERT INTO sessions VALUES(?,?,?)", token_hash, uid, expires_at)
@@ -568,11 +705,16 @@ class Repo:
     def kv_set(self, key, value):
         self.x("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, json.dumps(value))
 
+    def kv_set_user(self, uid, key, value):
+        """kv_set for a user-scoped key; no-op once the user is gone, so late work cannot resurrect it."""
+        self.x("INSERT INTO kv SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) "
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, json.dumps(value), uid)
+
     def prefs(self, uid) -> dict:
         return self.kv_get(prefs_key(uid), {}) or {}
 
     def set_prefs(self, uid, prefs: dict):
-        self.kv_set(prefs_key(uid), prefs)
+        self.kv_set_user(uid, prefs_key(uid), prefs)
 
     # ---- tags ----
     def _tag_id(self, uid, name, color=None) -> int:
@@ -699,13 +841,13 @@ class Repo:
         return r["user_id"] if r else None
 
     def create_item(self, uid, *, title="", body="", kind="note", url=None, source="web", local_only=False,
-                    status="ready", parent_id=None, checklist: list[str] | None = None) -> int:
+                    status="ready", parent_id=None, checklist: list[str] | None = None, expires_at=None) -> int:
         if parent_id is not None and not self.owns(uid, parent_id):
             raise ValueError("parent item not found")
         ts = now_iso()
         with self.tx():
-            iid = self.x("INSERT INTO items(user_id,parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at)"
-                         " VALUES(?,?,?,?,?,?,?,?,?,?,?)", uid, parent_id, title, body, kind, url, source, int(local_only), status, ts, ts)
+            iid = self.x("INSERT INTO items(user_id,parent_id,title,body,kind,url,source,local_only,processing_status,created_at,updated_at,expires_at)"
+                         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", uid, parent_id, title, body, kind, url, source, int(local_only), status, ts, ts, expires_at)
             for pos, t in enumerate(checklist or []):
                 self.x("INSERT INTO checklist_items(item_id,text,position) VALUES(?,?,?)", iid, t, pos)
         return iid
@@ -738,6 +880,43 @@ class Repo:
     def get_asset(self, uid, asset_id):
         return self.q1("SELECT a.*, i.deleted_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.user_id=?", asset_id, uid)
 
+    # ---- image text / PDF previews (worker + media route; callers have checked ownership where it matters) ----
+    def asset_proc(self, asset_id):
+        return self.q1("SELECT * FROM asset_processing WHERE asset_id=?", asset_id) or {}
+
+    def set_proc(self, asset_id, **f) -> bool:
+        """Upsert processing state; False if the asset no longer exists (deleted mid-processing: discard the result)."""
+        cols = list(f)
+        return self.n(f"INSERT INTO asset_processing(asset_id,{','.join(cols)},updated_at) SELECT id,{','.join('?' * len(cols))},? FROM assets WHERE id=? "
+                      f"ON CONFLICT(asset_id) DO UPDATE SET {','.join(f'{c}=excluded.{c}' for c in cols)},updated_at=excluded.updated_at",
+                      *f.values(), now_iso(), asset_id) > 0
+
+    def asset_job(self, asset_id):
+        """Asset + owner + whether its item is live (not in Trash, not past its expiry); None if gone."""
+        r = self.q1("SELECT a.id,a.item_id,a.stored_name,a.kind,i.user_id,i.deleted_at,i.expires_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=?", asset_id)
+        if r:
+            r["live"] = r["deleted_at"] is None and not (r["expires_at"] and r["expires_at"] <= now_iso())
+        return r
+
+    def ocr_block(self, iid) -> str:
+        return "\n\n".join(r["ocr_text"] for r in self.q("SELECT p.ocr_text FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                         "WHERE a.item_id=? AND p.ocr_text<>'' ORDER BY a.rowid", iid))
+
+    def set_content_quiet(self, iid, content):
+        """Replace extracted text without touching updated_at, then refresh keyword search."""
+        self.x("UPDATE items SET content=? WHERE id=?", content, iid)
+        self.reindex(iid)
+
+    def assets_needing_work(self, uid=None) -> list[str]:
+        """Live (not trashed, not expired) JPEG/PNG/WebP/PDF assets with unfinished OCR or preview work, newest first."""
+        now = now_iso()
+        return [r["id"] for r in self.q(
+            "SELECT a.id FROM assets a JOIN items i ON i.id=a.item_id LEFT JOIN asset_processing p ON p.asset_id=a.id "
+            "WHERE i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>?)  "
+            "AND ((lower(a.stored_name) GLOB '*.jp*g' OR lower(a.stored_name) GLOB '*.png' OR lower(a.stored_name) GLOB '*.webp') AND (p.ocr_status IS NULL OR p.ocr_status='pending') "
+            "  OR lower(a.stored_name) GLOB '*.pdf' AND (p.preview_status IS NULL OR p.preview_status='pending')) "
+            + ("AND i.user_id=? " if uid else "") + "ORDER BY i.created_at DESC, a.rowid DESC", *( [now] + ([uid] if uid else []) ))]
+
     def get_item(self, uid, iid, full=True):
         r = self.q1(f"SELECT {_FULL} FROM items i WHERE i.id=? AND i.user_id=?", iid, uid)
         return self._hydrate([r], full)[0] if r else None
@@ -754,9 +933,13 @@ class Repo:
         for t in self.q(f"SELECT it.item_id, t.name, t.color, it.auto FROM item_tags it JOIN tags t ON t.id=it.tag_id "
                         f"WHERE it.item_id IN ({ph}) ORDER BY t.name", *ids):
             tags.setdefault(t["item_id"], []).append({"name": t["name"], "color": t["color"], "auto": bool(t["auto"])})
-        for a in self.q(f"SELECT id,item_id,original_name,mime,size,kind FROM assets WHERE item_id IN ({ph})", *ids):
+        for a in self.q(f"SELECT a.id,a.item_id,a.original_name,a.mime,a.size,a.kind,p.ocr_status,p.ocr_text,(p.preview_status='done' AND p.preview_filename IS NOT NULL) hp "
+                        f"FROM assets a LEFT JOIN asset_processing p ON p.asset_id=a.id WHERE a.item_id IN ({ph})", *ids):
             assets.setdefault(a["item_id"], []).append({"id": a["id"], "filename": a["original_name"], "mime": a["mime"],
-                                                        "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}"})
+                                                        "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}",
+                                                        "has_preview": bool(a["hp"]), "preview_url": f"/api/v1/media/{a['id']}/preview" if a["hp"] else None,
+                                                        "ocr_status": a["ocr_status"],
+                                                        "ocr_text": a["ocr_text"] if full or a["ocr_text"] is None else a["ocr_text"][:300]})
         for c in self.q(f"SELECT id,item_id,text,done,position,parent_id FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
             checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"],
                                                         "parent_id": c["parent_id"]})
@@ -1038,8 +1221,10 @@ class Repo:
             if not self.all_owned(uid, [r["id"] for r in recs]):
                 return False
             for r in recs:
-                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=? WHERE id=? AND user_id=?",
-                       int(r["archived"]), r["deleted_at"], now_iso(), r["id"], uid)
+                # only when this undo brings the item back out of Trash: a date that passed meanwhile is dropped
+                self.n("UPDATE items SET archived=?, deleted_at=?, updated_at=?, "
+                       "expires_at=CASE WHEN deleted_at IS NOT NULL AND ? IS NULL AND expires_at<=? THEN NULL ELSE expires_at END "
+                       "WHERE id=? AND user_id=?", int(r["archived"]), r["deleted_at"], now_iso(), r["deleted_at"], now_iso(), r["id"], uid)
                 for n in r["added_tags"]:
                     self.n("DELETE FROM item_tags WHERE item_id=? AND auto=0 AND tag_id IN (SELECT id FROM tags WHERE user_id=? AND name=?)",
                            r["id"], uid, norm_tag(n))
@@ -1051,7 +1236,14 @@ class Repo:
         return self.n("UPDATE items SET deleted_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL", now_iso(), iid, uid) > 0
 
     def restore(self, uid, iid) -> bool:
-        return self.n("UPDATE items SET deleted_at=NULL WHERE id=? AND user_id=? AND deleted_at IS NOT NULL", iid, uid) > 0
+        # a date that passed while in Trash is dropped, so the item is not re-trashed on the next tick
+        return self.n("UPDATE items SET deleted_at=NULL, expires_at=CASE WHEN expires_at<=? THEN NULL ELSE expires_at END "
+                      "WHERE id=? AND user_id=? AND deleted_at IS NOT NULL", now_iso(), iid, uid) > 0
+
+    def expire_due(self) -> int:
+        """Move every user's overdue items to Trash (scheduler only); idempotent. Clears expires_at so a restore keeps the item."""
+        return self.n("UPDATE items SET deleted_at=?, expires_at=NULL WHERE expires_at IS NOT NULL AND expires_at<=? AND deleted_at IS NULL",
+                      now_iso(), now_iso())
 
     def hard_delete(self, uid, ids) -> list[str]:
         """Delete the user's items; returns stored filenames of their assets for the caller to unlink."""
@@ -1059,8 +1251,10 @@ class Repo:
         for iid in ids:
             if not self.owns(uid, iid):
                 continue
-            files += [a["stored_name"] for a in self.q("SELECT stored_name FROM assets WHERE item_id=?", iid)]
-            with self.lock:
+            with self.lock:  # list + delete atomically so a preview saved mid-delete is never orphaned
+                files += [a["stored_name"] for a in self.q("SELECT stored_name FROM assets WHERE item_id=?", iid)]
+                files += PREVIEW_PREFIX_LIST(self.q("SELECT p.preview_filename f FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                    "WHERE a.item_id=?", iid))
                 self.conn.execute("DELETE FROM items_fts WHERE rowid=?", (iid,))
                 self.conn.execute("DELETE FROM items WHERE id=? AND user_id=?", (iid, uid))
         self._emb_drop(uid)
@@ -1152,7 +1346,8 @@ class Repo:
     def due_reminders(self, now):
         """Every enabled user's due reminders (scheduler only); each row carries its owner in user_id."""
         return self.q("SELECT r.* FROM reminders r JOIN users u ON u.id=r.user_id WHERE u.disabled=0 AND r.status='pending' "
-                      "AND r.due_at<=? ORDER BY r.due_at", now)
+                      "AND r.due_at<=? "
+                      "AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id=r.item_id AND i.deleted_at IS NOT NULL) ORDER BY r.due_at", now)
 
     # ---- push subscriptions (#46); every method is scoped by uid ----
     def add_push_sub(self, uid, endpoint, p256dh, auth, ua="") -> int:

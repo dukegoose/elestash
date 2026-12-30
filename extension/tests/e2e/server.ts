@@ -8,6 +8,9 @@ import { join, resolve } from "node:path";
 const repo = resolve(import.meta.dirname, "../../..");
 const docker = process.env.ELESTASH_E2E_USE_DOCKER === "1";
 
+/** Known first-run setup code, passed to the server as ELESTASH_SETUP_CODE and typed into the setup form. */
+export const SETUP_CODE = "e2e-setup-code-0123";
+
 export const freePort = (): Promise<number> =>
   new Promise((res, rej) => {
     const s = createServer().once("error", rej).listen(0, "127.0.0.1", () => {
@@ -34,7 +37,7 @@ export function createTestServer(port: number): TestServer {
   const dataDir = mkdtempSync(join(tmpdir(), "elestash-e2e-"));
   const name = `elestash-e2e-${port}`;
   let proc: ChildProcess | null = null;
-  const env = { ...process.env, ELESTASH_DATA_DIR: dataDir, ELESTASH_HOST: "127.0.0.1", ELESTASH_PORT: String(port), ELESTASH_DISABLE_LINK_PREVIEWS: "1", ELESTASH_DISABLE_BACKGROUND: "1" };
+  const env = { ...process.env, ELESTASH_SETUP_CODE: SETUP_CODE, ELESTASH_DATA_DIR: dataDir, ELESTASH_HOST: "127.0.0.1", ELESTASH_PORT: String(port), ELESTASH_DISABLE_LINK_PREVIEWS: "1", ELESTASH_DISABLE_BACKGROUND: "1" };
   let created = false;
 
   return {
@@ -44,7 +47,7 @@ export function createTestServer(port: number): TestServer {
         if (!created) {
           execFileSync("docker", ["build", "-t", "elestash-e2e", repo], { stdio: "inherit" });
           execFileSync("docker", ["run", "-d", "--name", name, "-p", `127.0.0.1:${port}:27246`, "-v", `${name}-data:/data`,
-            "-e", "ELESTASH_DISABLE_LINK_PREVIEWS=1", "-e", "ELESTASH_DISABLE_BACKGROUND=1", "elestash-e2e"], { stdio: "inherit" });
+            "-e", `ELESTASH_SETUP_CODE=${SETUP_CODE}`, "-e", "ELESTASH_DISABLE_LINK_PREVIEWS=1", "-e", "ELESTASH_DISABLE_BACKGROUND=1", "elestash-e2e"], { stdio: "inherit" });
           created = true;
         } else execFileSync("docker", ["start", name], { stdio: "inherit" });
       } else {

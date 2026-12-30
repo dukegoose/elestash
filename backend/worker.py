@@ -38,6 +38,7 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
                     failures.append(f"{a['filename']}: {str(e)[:120]}")
             if item["url"] and (meta.get("browser") or {}).get("fetch_preview") is not False:  # browser captures can opt out of any outbound fetch
                 _process_url(state, item, parts, meta, failures)
+            parts.append(repo.ocr_block(iid))  # saved per-asset OCR text, rebuilt each pass so it is never duplicated
             repo.update_item(uid, iid, content="\n\n".join(p for p in parts if p), meta=meta)
             fresh = repo.get_item(uid, iid)
             if not fresh:  # deleted mid-processing
@@ -63,7 +64,57 @@ def process_item(state, iid: int, embed_only: bool = False) -> str:
         log.exception("processing item %s failed", iid)
         status = "error"
     repo.update_item(uid, iid, processing_status=status)
+    if not embed_only and state.worker:
+        for a in item["assets"]:
+            state.worker.submit_asset(a["id"])
     return status
+
+
+def process_asset(state, asset_id: str) -> None:
+    """OCR / PDF preview for one asset. Adds only OCR text and the preview: no refetching, no transcription, no title/tag/body
+    changes, and updated_at is left alone. Never raises. Final statuses (done/failed/skipped) are never redone."""
+    repo, cfg = state.repo, state.settings
+    try:
+        job = repo.asset_job(asset_id)
+        if not job or not job["live"]:  # gone, in Trash (restore re-queues it) or expired
+            return
+        path = cfg.upload_dir / job["stored_name"]
+        ext, proc = path.suffix.lstrip(".").lower(), repo.asset_proc(asset_id)
+        if ext in media.OCR_EXTS and state.ocr_ready and cfg.ocr and repo.prefs(job["user_id"]).get("ocr_enabled", True) \
+                and proc.get("ocr_status") not in ("done", "failed", "skipped"):
+            res = media.ocr_image(path, cfg.ocr_langs)
+            if res.status != "unavailable":
+                before = repo.ocr_block(job["item_id"])
+                if not repo.set_proc(asset_id, ocr_status=res.status, ocr_text=res.text, ocr_error=res.error or None):
+                    return  # asset deleted while recognizing: discard
+                _swap_ocr_text(state, job["item_id"], before)
+        elif ext == "pdf" and cfg.pdf_previews and proc.get("preview_status") not in ("done", "failed", "skipped"):
+            name = f"{asset_id}.jpg"
+            err = media.render_pdf_preview(path, cfg.preview_dir / name)
+            ok = repo.set_proc(asset_id, preview_status="failed" if err else "done", preview_filename=None if err else name, preview_error=err)
+            if not ok:  # asset deleted while rendering: discard the late file
+                (cfg.preview_dir / name).unlink(missing_ok=True)
+    except Exception:
+        log.exception("asset processing %s failed", asset_id)
+
+
+def _swap_ocr_text(state, iid: int, before: str):
+    """Replace the OCR part at the end of items.content, leaving everything else (link text, transcripts) as it was."""
+    repo = state.repo
+    after = repo.ocr_block(iid)
+    if after == before:
+        return
+    row = repo.q1("SELECT content FROM items WHERE id=?", iid)
+    if not row:
+        return
+    base = row["content"]
+    if before and base.endswith(before):
+        base = base[:-len(before)].rstrip("\n")
+    repo.set_content_quiet(iid, "\n\n".join(x for x in (base, after) if x))
+    try:
+        repo.set_embedding(iid, state.embedder.embed([repo.embed_text(iid)])[0])
+    except Exception:
+        log.exception("re-embedding item %s after OCR failed", iid)
 
 
 def _process_url(state, item, parts, meta, failures):
@@ -105,12 +156,19 @@ class Worker:
         self.state, self.loop, self.tasks = state, None, []
         self.fast = self.slow = None
         self.pending: set[tuple[int, bool]] = set()  # only touched on the event-loop thread
+        self.media_q = None  # asyncio.PriorityQueue of (priority, seq, asset_id): 0 = new upload, 1 = backfill
+        self.media_pending: set[str] = set()
+        self.seq = 0
+        self.done_count = 0
 
     async def start(self):
         self.loop, self.fast, self.slow = asyncio.get_running_loop(), asyncio.Queue(), asyncio.Queue()
-        self.tasks = [asyncio.create_task(self._run(self.fast)), asyncio.create_task(self._run(self.slow))]
+        self.media_q = asyncio.PriorityQueue()
+        self.tasks = [asyncio.create_task(self._run(self.fast)), asyncio.create_task(self._run(self.slow)), asyncio.create_task(self._run_media())]
         for i in await asyncio.to_thread(self.state.repo.pending_item_ids):  # resume after restart
             await self._enqueue(i, False)
+        if self.state.settings.ocr_backfill:
+            await self._backfill(None)
 
     async def stop(self):
         for t in self.tasks:
@@ -136,3 +194,39 @@ class Worker:
                 await asyncio.to_thread(process_item, self.state, iid, embed_only)
             except Exception:
                 log.exception("worker job failed")
+
+    # ---- image text + PDF previews: one job at a time, on their own queue ----
+    def _put_assets(self, ids, prio: int):
+        for aid in ids:
+            if aid not in self.media_pending:
+                self.media_pending.add(aid)
+                self.seq += 1
+                self.media_q.put_nowait((prio, self.seq, aid))
+
+    def submit_asset(self, asset_id: str):
+        """Thread-safe; new uploads and restores go ahead of backfill."""
+        if self.loop:
+            self.loop.call_soon_threadsafe(self._put_assets, [asset_id], 0)
+
+    def submit_backfill(self, uid: int | None = None):
+        """Queue every unfinished image/PDF (newest first) at low priority. Thread-safe."""
+        if self.loop:
+            asyncio.run_coroutine_threadsafe(self._backfill(uid), self.loop)
+
+    async def _backfill(self, uid):
+        ids = await asyncio.to_thread(self.state.repo.assets_needing_work, uid)
+        if ids:
+            log.info("OCR/preview backfill: %d assets queued", len(ids))
+        self._put_assets(ids, 1)
+
+    async def _run_media(self):
+        while True:
+            prio, _, aid = await self.media_q.get()
+            try:
+                await asyncio.to_thread(process_asset, self.state, aid)
+            except Exception:
+                log.exception("media job failed")
+            self.media_pending.discard(aid)
+            self.done_count += 1
+            if prio and (self.done_count % 25 == 0 or self.media_q.empty()):
+                log.info("OCR/preview backfill: %d processed, %d waiting", self.done_count, self.media_q.qsize())

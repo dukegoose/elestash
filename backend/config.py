@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     disable_link_previews: bool = False
     cookie_secure: bool = False
     update_check: bool = True  # daily GET of the latest version number from GitHub; false = no requests
+    setup_code: str = ""  # optional first-run setup code for automated installs; empty = generate one and print it at startup
+    ocr: bool = True  # recognize text in uploaded images (local Tesseract)
+    pdf_previews: bool = True  # render a first-page JPEG for uploaded PDFs
+    ocr_langs: str = "eng"  # Tesseract language codes separated by + or ,
+    ocr_backfill: bool = True  # after startup, process existing images/PDFs in the background
     enable_api_docs: bool = False
     trusted_proxies: str = ""  # comma-separated CIDRs / single IPs; empty = ignore all forwarded headers
     client_ip_header: str = "x-forwarded-for"  # or "cf-connecting-ip"; only read when the peer is trusted
@@ -66,9 +71,13 @@ class Settings(BaseSettings):
     def model_dir(self) -> Path:
         return self.data_dir / "models"
 
+    @property
+    def preview_dir(self) -> Path:
+        return self.data_dir / "previews"
+
     def prepare(self) -> "Settings":
         """Create dirs and resolve (or generate + persist) the secret key."""
-        for d in (self.data_dir, self.upload_dir, self.model_dir):
+        for d in (self.data_dir, self.upload_dir, self.model_dir, self.preview_dir):
             d.mkdir(parents=True, exist_ok=True)
         if not self.secret_key:
             f = self.data_dir / ".secret_key"

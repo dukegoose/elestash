@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.3.2-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.4.0-596852.svg)](#changelog)
 
-**Current version:** `0.3.2` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
+**Current version:** `0.4.0` (pre-1.0) · **Browser extension:** `0.9.0` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -26,6 +26,7 @@ Elestash is a self-hosted app that lets individuals, households and small teams 
 - [Usage](#usage)
 - [Configuration](#configuration)
 - [First run and users](#first-run-and-users)
+- [Your data and account safety](#your-data-and-account-safety)
 - [Connectors](#connectors)
 - [More screenshots](#more-screenshots)
 - [Reverse proxy and HTTPS](#reverse-proxy-and-https)
@@ -47,11 +48,12 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Supported content**: notes, checklists, links, images (JPEG, PNG, GIF, WebP, HEIC, HEIF), audio (MP3, M4A, WAV, OGG, Opus, AAC, FLAC), video (MP4, MOV, MKV, M4V, WebM), PDFs, and TXT, Markdown, CSV and JSON files.
 - **Voice notes**: record a voice memo in the capture box (HTTPS or localhost required).
 - **Options while saving**: use checklist mode, set a reminder at the same time, or mark an item **Local only**.
+- **Expiration dates** (optional): choose when an item should leave your library. Any item type can expire; by default nothing does. At the end of the chosen day (your timezone) the item moves to Trash, where you can restore it for 30 days.
 - **Installable web app**: install Elestash as a progressive web app on desktop or mobile. Supported devices can share text and links to Elestash to prefill a new capture. The layout adapts to phones and supports pull to refresh.
 - **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
 - **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
 - **iOS Shortcut and HTTP API**: save from the iPhone share sheet ([iOS Shortcut guide](docs/IOS_SHORTCUT.md)) or use the `POST /api/v1/capture` API (JSON or multipart). Interactive API docs are optional.
-- **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
+- **Background processing**: saving returns immediately. Transcription, link previews, PDF text, image text recognition, PDF previews and embeddings run in a background queue, which resumes pending work after a restart.
 
 ### Browser extension
 - **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. [Download the browser extension](https://github.com/dukegoose/elestash/releases) from GitHub Releases, then follow the [manual installation guide](docs/BROWSER_EXTENSION.md#install).
@@ -65,6 +67,8 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Filters**: filter by type, source, pinned items, archive, trash, pages, untagged items, or a custom date range. Put date phrases in queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
 - **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
 - **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
+- **Image text search (OCR)**: text in JPEG, PNG and WebP photos and screenshots is recognized on your server with Tesseract and becomes searchable. It appears under **Recognized text** in the item, never in your own note. On by default; each person can turn it off in Settings.
+- **PDF previews**: cards show a first-page preview above the PDF's file name, rendered locally. If a PDF cannot be rendered, the file row is shown as before.
 - **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
 - **Update notice**: administrators see a small "update available" button beside the logo when a newer version is on GitHub. The server checks once a day by fetching one public version file; no data about you or your server is sent. Turn it off with `ELESTASH_UPDATE_CHECK=false`.
 - **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
@@ -82,7 +86,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 ### Manage, view and customize
 - **Edit and organize**: edit content and tags; links, files, images and other non-note items can have an optional title (add or remove it in the item). Notes show their text, never a title. Use the **More actions** menu on a card to move, pin, mark done, archive or trash it.
 - **Bulk cleanup**: **Select** items, then tag, archive, trash, link or move them to a page. Tag, archive and trash actions offer **Undo**.
-- **Trash**: deleted items stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
+- **Trash**: deleted items, and items whose expiration date has passed, stay for 30 days and can be restored during that time. You can also delete an item permanently; otherwise it is purged with its files.
 - **Order and colors**: reorder cards by hand in List or Flex view, sort newest or oldest, and give a card, its text or its border a color.
 - **Views**: List, Board (one column per selected tag, otherwise Not done and Done), Calendar (created dates and reminders) and Flex (masonry). Choose normal or compact cards. The view is remembered on each device.
 - **Themes and fonts**: Light, Dark and System, plus Ink, Navy, Cream and Paper themes, four system font stacks and optional weekday names on dates.
@@ -102,8 +106,10 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 
 ### Users and privacy
 - **Multiple users**: one instance serves a household or small team, and each person has a private library that nobody else, including the administrator, can read. There is no public sign-up.
+- **Protected first run**: a fresh install asks for a one-time setup code (printed in the container log, or set with `ELESTASH_SETUP_CODE`) before anyone can create the administrator account.
 - **Administration**: the administrator creates, disables, re-enables and removes users, resets passwords, and manages server-wide AI, email, Telegram and Slack settings.
 - **Accounts**: users change their own password and set their own timezone and preferences. Changing a password signs out other devices.
+- **Data ownership**: every person can download their whole library as a ZIP, sign out everywhere, turn on two-factor sign-in, and permanently delete their own account. See [Your data and account safety](#your-data-and-account-safety).
 - **API tokens**: create tokens with capture-only, read or full access to your own library, and revoke them at any time.
 - **Local processing**: search, embeddings and transcription run on your own server. Connector secrets are encrypted at rest. See [Security](#security).
 
@@ -123,6 +129,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
 - **To develop**: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 26 and ffmpeg.
+- **Source installs only**: `tesseract-ocr` and `tesseract-ocr-eng` (for example `apt install tesseract-ocr tesseract-ocr-eng`) for image text search. The Docker image includes them. If Tesseract is missing, Elestash still runs and items are saved without recognized text.
 
 ### Quick start with the prebuilt image
 
@@ -154,6 +161,7 @@ services:
       - "${ELESTASH_HOST_PORT:-27246}:27246"   # change the left side to use another host port
     environment:
       ELESTASH_SECRET_KEY: ${ELESTASH_SECRET_KEY:-}                  # blank = auto-generate and keep in the data volume
+      ELESTASH_SETUP_CODE: ${ELESTASH_SETUP_CODE:-}                  # blank = print a random first-run code in the log
       ELESTASH_MAX_UPLOAD_MB: ${ELESTASH_MAX_UPLOAD_MB:-100}          # max size of one upload, in MB
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}         # speech-to-text: tiny | base | small | medium | large-v3
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}  # model for meaning-based search
@@ -171,7 +179,7 @@ volumes:
   elestash_data:
 ```
 
-**First run:** open http://localhost:27246 (or `http://<host>:27246` for another machine) and create the administrator account right away. The password needs at least 10 characters.
+**First run:** run `docker logs elestash` and copy the setup code. Open http://localhost:27246 (or `http://<host>:27246` for another machine), enter the code and create the administrator account right away. The password needs at least 10 characters. If Elestash restarts before you finish, it prints a new code. If you set `ELESTASH_SETUP_CODE`, use that value instead.
 
 **Check that it is running:**
 
@@ -182,7 +190,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.3.2", "extension_api_version": 1}
+{"status": "ok", "version": "0.4.0", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -198,7 +206,7 @@ cp .env.example .env
 docker compose up -d --build      # http://localhost:27246
 ```
 
-Open http://localhost:27246 and create the administrator account. Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
+Run `docker logs elestash` to find the setup code, open http://localhost:27246 and create the administrator account with it (or set `ELESTASH_SETUP_CODE` in `.env`). Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in `.env`.
 
 **Note:** both installation methods use the same project name, container name and data volume. Use only one of them on the same Docker host, unless you change these names.
 
@@ -242,6 +250,8 @@ sourdough this week
 
 **5. Set a reminder.** Open an item and add a reminder, or send `remind me to call Sam tomorrow at 3pm` through Telegram, Slack or email once those [connectors](#connectors) are set up.
 
+**6. Let an item expire.** In the composer, click the hourglass (**Expires**) and pick Tomorrow, In 1 week, In 1 month or a date; a pill shows the choice and the **x** removes it. In an open item, use the **Expires** row to add, change or remove the date (**Never**). Cards show a small hourglass and date, in the accent color during the last 24 hours. Elestash checks every 30 seconds and moves expired items to Trash (never deletes them on that day). A restored item no longer expires; set a new date if you want one. Voice memos and dropped files start without an expiration; set it in the item afterwards.
+
 ### Save from your browser
 
 **1.** Install the extension ([manual installation](docs/BROWSER_EXTENSION.md#install)).
@@ -253,6 +263,8 @@ sourdough this week
 
 ### Use the HTTP API
 
+**API change:** `POST /api/v1/auth/setup` now also requires `setup_code` in the JSON body (`{"username": ..., "password": ..., "setup_code": ...}`). A missing or wrong code returns `403`; repeated wrong codes from one address return `429`; once an administrator exists it returns `409`. Login and all other endpoints are unchanged.
+
 In **Settings → API Tokens & iOS Shortcut**, create a token with **Full access** to try all examples below. A **Capture only** token is enough if you only save items. Set the token and the server address:
 
 ```bash
@@ -260,7 +272,7 @@ export ELESTASH_URL=http://localhost:27246
 export ELESTASH_TOKEN='replace-with-your-token'
 ```
 
-The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
+The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. With `sync=true`, existing extraction (transcripts, PDF text, link previews) stays synchronous, while image text recognition and PDF previews are still queued in the background. `GET /api/v1/media/{asset_id}/preview` returns a PDF's first-page JPEG preview with the same ownership checks as the media route; items list `has_preview`, `preview_url`, `ocr_status` and `ocr_text` per file. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
 
 **Save a note**
 
@@ -335,6 +347,24 @@ Expected output (shortened):
 
 Every item in a list carries `link_count`, the number of live (not trashed) items linked to it. Add `linked_to=<item id>` to `GET /api/v1/items` to list only the items linked to that item (either link direction, archived ones included, the item itself excluded). It combines with `limit`, `offset` and `q`.
 
+**Set or clear an expiration date**
+
+`expires_at` is optional on `POST /api/v1/capture` and `POST /api/v1/items` (JSON or multipart) and on `PATCH /api/v1/items/{id}`. Send a day (`YYYY-MM-DD`), which expires at the start of the next day in your saved timezone, or an ISO timestamp with an offset (`2030-06-15T12:00:00Z`). Invalid values, timestamps without an offset and times that are not in the future get **422**. On `PATCH`, leave it out to keep the current value, or send `null` to clear it. Responses return UTC (or `null`) in `expires_at`.
+
+```bash
+curl -s "$ELESTASH_URL/api/v1/capture" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "Parking code 4821", "expires_at": "2030-06-15"}'
+
+curl -s -X PATCH "$ELESTASH_URL/api/v1/items/1" \
+  -H "Authorization: Bearer $ELESTASH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"expires_at": null}'
+```
+
+**Result:** the first call returns **201 Created** with `"expires_at": "2030-06-16T04:00:00+00:00"` (timezone America/New_York); the second returns the item with `"expires_at": null`. The browser extension, email and chat capture do not set expirations yet.
+
 **Create a reminder**
 
 ```bash
@@ -356,6 +386,7 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | --- | --- | --- |
 | `ELESTASH_DATA_DIR` | `./data` (`/data` in the image) | Folder for the database, uploads, models and the generated secret key. |
 | `ELESTASH_SECRET_KEY` | empty | Key used to encrypt connector secrets. Empty generates one and saves it to `<data dir>/.secret_key` (mode 600). Keep it: without it saved secrets cannot be read. |
+| `ELESTASH_SETUP_CODE` | empty | Optional one-time code for automated first-run setup, 12–256 characters. Empty prints a random code in the container log at startup. Used only while no administrator exists; never logged; a value outside 12–256 characters stops startup on a fresh install. |
 | `ELESTASH_HOST` | `0.0.0.0` | Address the server binds to. |
 | `ELESTASH_PORT` | `27246` | Port the server listens on. |
 | `ELESTASH_HOST_PORT` | `27246` | Docker Compose only: host port published for the container. |
@@ -363,6 +394,10 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_WHISPER_MODEL` | `base` | faster-whisper model used for transcription. |
 | `ELESTASH_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Embedding model for semantic search. |
 | `ELESTASH_DISABLE_LINK_PREVIEWS` | `false` | Turn off link preview fetching. |
+| `ELESTASH_OCR` | `true` | Recognize text in images (Tesseract, runs on your server). `false` turns it off for everyone. Each user can also opt out in Settings. |
+| `ELESTASH_PDF_PREVIEWS` | `true` | Render a first-page preview of PDFs for cards. `false` turns it off. |
+| `ELESTASH_OCR_LANGS` | `eng` | Tesseract language codes, for example `eng+deu`. Only English data is bundled; other languages need their Tesseract language data installed. Unavailable languages are reported at startup. |
+| `ELESTASH_OCR_BACKFILL` | `true` | After an upgrade, recognize text and render previews for existing images and PDFs, newest first, one at a time. `false` processes only new uploads. |
 | `ELESTASH_COOKIE_SECURE` | `false` | Mark session cookies `Secure`. Set `true` once you serve Elestash over HTTPS. |
 | `ELESTASH_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges of your reverse proxy. Empty ignores forwarded headers completely. An invalid value stops startup. |
 | `ELESTASH_CLIENT_IP_HEADER` | `x-forwarded-for` | Header that carries the real client address: `x-forwarded-for` (read from the right, skipping trusted proxies) or `cf-connecting-ip`. Read only for requests from a trusted proxy. |
@@ -378,7 +413,7 @@ Email, Telegram, Slack and AI provider settings are configured in the web UI (Se
 
 ## First run and users
 
-1. Open the app and create the **administrator** account on the setup screen (it appears only once; passwords need at least 10 characters).
+1. Find the **setup code** in the container log (`docker logs elestash`) or use your `ELESTASH_SETUP_CODE`. Open the app and enter it on the setup screen to create the **administrator** account (it appears only once; passwords need at least 10 characters). The code stops working as soon as the account exists.
 2. The administrator adds everyone else in **Settings → Users**. There is no public sign-up.
 3. Each person has a **private library**: items, files, tags, search, reminders, checklists, trash and Ask-your-library are scoped to the signed-in user. Another user's items answer `404`.
 
@@ -386,12 +421,31 @@ Details:
 
 - **Administrator**: can create, disable/re-enable, reset the password of, and remove users, and change server-wide settings (AI provider, email, Telegram and Slack connectors). The administrator **cannot read other people's libraries**, and the administrator account cannot be disabled or removed. Account management needs a signed-in browser session; API tokens never carry administrator rights.
 - **Everyone** can change their own password, create their own API tokens, and set their own theme and timezone. The token scope called `admin` means "full access to my own library", not server administrator.
-- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens and links; user IDs are never reused.
+- **Disabling** a user ends their sessions, revokes their API tokens and blocks login. **Resetting** a password ends their sessions and revokes their tokens. **Removing** deletes their library, files, tags, reminders, tokens, links and chat/email mappings; user IDs are never reused. People can also delete their own account (see below).
 - **Telegram and email**: the administrator links each sender address to one user. Messages land in that user's library; unlinked senders and disabled users are ignored. Reminders go only to the owner (by email, only to their linked address; the administrator's reminders use the configured "Admin reminders to" address).
 - **Chat pairing**: each person links their own Telegram or Slack account in **Settings → Stash from Chat** with a one-time code (8 characters, works once, expires after 10 minutes, a new code replaces the old one; only a hash is stored). A code can never take over a chat account that already belongs to someone else, and wrong guesses are rate limited per sender and for the whole server. Telegram IDs the administrator set up earlier keep working.
 - **API tokens** write into the library of the user who created them.
 - The AI provider is one server-wide setting: when enabled, each user's questions and their own matching items are sent to it.
 - `GET /health` is public and minimal (status, version, model-loaded flags); it contains no counts or user data.
+
+## Your data and account safety
+
+All of these need a signed-in **browser session** (API tokens get `403`) and, where you re-enter credentials, are rate limited.
+
+**Download my library** (Settings → Your data). Enter your password (and a two-factor code if it is on) and Elestash prepares one ZIP: `library.json` (items with extracted text and transcripts, checklists, tags, pages, links, reminders, preferences; `format_version` 1), `notes/` (one Markdown file per item) and `media/` (the original uploaded files), plus a `README.txt`. Trash is included only if you tick **Include Trash**. No passwords, sessions, tokens or connector secrets are included. The ZIP is built in a private temporary folder, can be downloaded once, and is deleted after 10 minutes or at the next server start. API: `POST /api/v1/export` (`password`, `include_trash`, `totp_code`), then `GET` the returned `download_url`.
+
+**Sign out everywhere** (Settings → Account). Ends every web session, including this one. Tick **Also disconnect API tokens, browser extensions, and push notifications** to revoke those too; otherwise they stay active. Email, Telegram and Slack saving connections are separate: signing out never removes them, only deleting your account does (the administrator can also edit the email and Telegram links). API: `POST /api/v1/auth/logout-all` with `{"disconnect_integrations": false}`.
+
+**Two-factor sign-in** (Settings → Account). Optional, per person, with any authenticator app (TOTP). Setup shows a secret key and an `otpauth://` link, asks for one code, then shows 8 one-time **recovery codes**; save them somewhere safe. Turning it on signs out your other devices. Sign-in then asks for a code after the password (an authenticator or recovery code); the same is required to export, disable two-factor, regenerate recovery codes or delete the account. API tokens and extension connections are not affected. The secret is encrypted at rest with the server secret key and recovery codes are stored only as hashes. API: `/api/v1/auth/totp/{setup,confirm,disable,recovery-codes}` and `POST /api/v1/auth/login/totp`.
+
+If someone loses their authenticator **and** recovery codes:
+
+- **A non-admin user**: the administrator opens Settings → Users and chooses **Reset 2FA** for them. That also signs them out.
+- **The administrator**: on the server, run `docker exec <container> python -m backend.reset_totp <username>`. It works only with access to the server, turns two-factor off for that account and ends its sessions.
+
+**Delete account** (Settings, last group, non-administrators only). Enter your password, a two-factor code if it is on, and type your exact username. Deletion is immediate and permanent: your items, archive, Trash, media files, search and AI data, reminders, push subscriptions, API tokens, extension connections, sessions, two-factor data, and chat and email mappings are all removed, and any waiting export is discarded. The account is disabled first so nothing can be added while it is removed. Download your library first. **Backups are not touched**: any server backup made earlier still contains your data until that backup is deleted. The administrator account cannot delete itself in this release (it can export its library and remove other users). API: `DELETE /api/v1/auth/account` with `{"password", "username", "totp_code"}`.
+
+**Backups and two-factor:** a backup must include `.secret_key` (or you must keep the same `ELESTASH_SECRET_KEY`). Two-factor secrets are encrypted with it, so a restore without the key leaves everyone with two-factor on unable to sign in until the administrator resets it.
 
 ## Connectors
 
@@ -428,7 +482,7 @@ Do not expose the port directly to the internet. Put Elestash behind an HTTPS re
 
 ## Backups
 
-Everything for all users is in the data folder: `elestash.db`, `uploads/`, `.secret_key` and `models/` (models can be skipped). Older installs may have `capture.db`; Elestash keeps using it. Keep `.secret_key`, because saved connector secrets cannot be read without it.
+Everything for all users is in the data folder: `elestash.db`, `uploads/`, `.secret_key` and `models/` (models can be skipped). Older installs may have `capture.db`; Elestash keeps using it. Keep `.secret_key`, because saved connector secrets and two-factor secrets cannot be read without it. Backups keep data that users later delete (including deleted accounts) until you remove the backup.
 
 To back up, stop the container, copy the whole data folder, and start it again. To restore, stop the container, put the files back (owned by user 1000 for the image), and start it. With Docker Compose the data is in the `elestash_data` volume.
 
@@ -466,10 +520,13 @@ docker compose pull && docker compose up -d
 git pull && docker compose up -d --build
 ```
 
+Existing installs need no action: if any user already exists, no setup code is generated or printed and login is unchanged. Only a fresh or fully reset data volume asks for a code.
+
 For Portainer, redeploy the stack with **Re-pull image** on to update it (see [docs/PORTAINER.md](docs/PORTAINER.md#updating)). Database upgrades run automatically at startup.
 
 - A single-user install moves to the multi-user layout on first start: everything goes to the first account (which becomes the administrator). Elestash first writes a private backup next to the database (`elestash.db.pre-multiuser-<time>.bak`, mode 600). The upgrade is one transaction and safe to repeat.
 - Updating a multi-user install to the version with chat pairing adds one small table and likewise writes a backup first (`elestash.db.pre-v3-<time>.bak`).
+- Updating to the version with expiration dates adds one nullable column (`items.expires_at`) and an index (schema version 12) and writes a backup first (`elestash.db.pre-v12-<time>.bak`). Existing items never expire. Rolling back to an older app version needs that backup.
 - These backups contain all your notes; treat them like the database and delete them when you are happy.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed.
@@ -481,6 +538,8 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Argon2id password hashing; SHA-256-hashed session and API tokens (API tokens are shown once).
 - HttpOnly, SameSite=Lax cookies, with an optional `Secure` flag; same-origin check on cookie-authenticated writes.
 - Login rate limiting.
+- Optional two-factor sign-in (TOTP) with hashed recovery codes; secrets are Fernet-encrypted at rest. Export, sign-out-everywhere and account deletion are browser-session only and re-check the password (and two-factor code).
+- A one-time setup code protects first-run administrator creation. It is held in memory, printed in the container log (anyone who can read the log can see it), cleared once the administrator exists, and limited to 5 wrong attempts per 5 minutes per client address.
 - Connector secrets are Fernet-encrypted (key derived from `ELESTASH_SECRET_KEY`) and never returned by the API.
 - SSRF guard on every fetch and redirect hop (public IPs only, connection pinned to the validated IP).
 - Uploads restricted by extension, MIME type and size, stored under random UUID names, and served with `nosniff`.
@@ -520,6 +579,26 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.4.0 - 2026-12-29
+
+**Image text search and PDF previews**
+- Text in JPEG, PNG and WebP images is recognized locally with Tesseract and added to search. The Docker image now includes Tesseract.
+- PDF cards show a preview of the first page, rendered locally with pypdfium2.
+
+**Data ownership and account safety**
+- Added a full library export as a ZIP file and **Sign out everywhere** in Settings.
+- Added optional two-factor sign-in with an authenticator app and recovery codes.
+- Users other than administrators can permanently delete their account and library.
+
+**First-run setup protection**
+- A fresh install requires a one-time setup code from the container log to create the administrator account. Automated installs can set `ELESTASH_SETUP_CODE`. Existing installs need no action.
+
+**Expiration dates**
+- Any item can have an optional expiration date. At the end of that day, the item moves to Trash and can be restored for 30 days.
+
+**Upgrading**
+- The database upgrades automatically to schema version 14 after writing a backup. Keep the server's secret key in your backups, because it is needed to read two-factor and connector secrets.
 
 ### 0.3.2 - 2026-12-29
 

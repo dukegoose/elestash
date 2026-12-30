@@ -80,6 +80,13 @@ def reset_password(uid: int, body: Password, p: Principal = Depends(require_admi
     return {"ok": True}
 
 
+@router.post("/{uid}/reset-totp")
+def reset_totp(uid: int, p: Principal = Depends(require_admin), state: AppState = Depends(get_state)):
+    _target(state, uid)  # the administrator uses the local command: python -m backend.reset_totp <username>
+    state.repo.totp_reset(uid, end_sessions=True)
+    return state.repo.get_user(uid)
+
+
 @router.delete("/{uid}")
 def remove(uid: int, p: Principal = Depends(require_admin), state: AppState = Depends(get_state)):
     _target(state, uid)

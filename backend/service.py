@@ -2,14 +2,16 @@
 import json
 import re
 import secrets
+import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
 from . import security
 from .config import Settings
-from .db import Repo, auto_tags_for, extract_hashtags, norm_color
+from .db import PREVIEW_PREFIX, Repo, auto_tags_for, extract_hashtags, norm_color
 from .media import Transcriber
 from .search import Embedder
 
@@ -40,12 +42,22 @@ class AppState:
     ext_pair_ip: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # failed extension exchanges per client IP
     ext_pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))
     worker: Any = None
+    ocr_ready: bool = False  # Tesseract found with the requested languages
     connectors: dict = field(default_factory=dict)
+    setup_code: str | None = None  # in memory only; set while no administrator exists
+    setup_code_generated: bool = False
     latest_version: str | None = None  # cached result of the daily update check
+    export_lock: Any = field(default_factory=threading.Lock)
+    exports: dict = field(default_factory=dict)  # prepared ZIPs by download id
+    export_active: set = field(default_factory=set)  # user ids with an export being built
 
     def unlink(self, names):
         for name in names:
-            (self.settings.upload_dir / name).unlink(missing_ok=True)
+            d = self.settings.preview_dir if name.startswith(PREVIEW_PREFIX) else self.settings.upload_dir
+            (d / name.removeprefix(PREVIEW_PREFIX)).unlink(missing_ok=True)
+
+    def expire_items(self) -> int:
+        return self.repo.expire_due()
 
     def purge_trash(self):
         for uid, iid in self.repo.expired_trash():
@@ -55,7 +67,13 @@ class AppState:
         self.unlink(self.repo.hard_delete(uid, ids))
 
     def remove_user(self, uid):
+        """Disable first (sessions/tokens revoked, new requests refused), then delete rows, files and prepared exports."""
+        self.repo.set_disabled(uid, True)
         self.unlink(self.repo.remove_user(uid))
+        with self.export_lock:  # after the delete: an export finishing now sees the user gone and discards itself
+            gone = [self.exports.pop(k) for k in [k for k, e in self.exports.items() if e["uid"] == uid]]
+        for e in gone:
+            Path(e["path"]).unlink(missing_ok=True)
 
 
 # ---------- connector config (secrets encrypted at rest) ----------
@@ -120,7 +138,8 @@ def sync_auto_tags(repo: Repo, uid: int, iid: int, literal: bool = False):
 def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None = None, title: str | None = None,
                  tags: list[str] | None = None, source: str = "web", local_only: bool = False, kind: str | None = None,
                  files: list[tuple[str, str | None, BinaryIO]] | None = None, sync: bool = False, parent_id: int | None = None,
-                 pages: list[str] | None = None, literal: bool = False, meta: dict | None = None, defer_worker: bool = False) -> dict:
+                 pages: list[str] | None = None, literal: bool = False, meta: dict | None = None, defer_worker: bool = False,
+                 expires_at: str | None = None) -> dict:
     """Create an item (+assets) in user `uid`'s library, tag it, and queue/process enrichment. Raises security.UploadError / ValueError.
     literal: text/title are kept verbatim (no page:/#hashtag/keyword-tag parsing; only `tags` apply). meta: stored before enrichment.
     defer_worker: caller submits the item to the worker itself (after its own transaction commits)."""
@@ -165,7 +184,7 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
         first_line = (text.splitlines() or [""])[0][:80]
         t = title or first_line or (valid[0][0].original_name if valid else "") or url or (checklist[0][0][:80] if checklist else "")
         iid = repo.create_item(uid, title=t, body=text, kind=kind, url=url, source=source, local_only=local_only,
-                               status="pending", parent_id=parent_id, checklist=[c[0] for c in checklist or []])
+                               status="pending", parent_id=parent_id, checklist=[c[0] for c in checklist or []], expires_at=expires_at)
         if meta:
             repo.update_item(uid, iid, meta=meta)
         if checklist:
@@ -180,7 +199,7 @@ def capture_item(state: AppState, uid: int, *, text: str = "", url: str | None =
         raise
     sync_auto_tags(repo, uid, iid, literal)
     if source in CHAT_SOURCES:  # #17: a bare follow-up (#tag, page:, colour) applies to this item for a few minutes
-        repo.kv_set(f"last:{uid}:{source}", {"id": iid, "at": time.time()})
+        repo.kv_set_user(uid, f"last:{uid}:{source}", {"id": iid, "at": time.time()})
     manual = list(dict.fromkeys([*(tags or []), *([] if literal else extract_hashtags(f"{title} {text}"))]))
     repo.add_manual_tags(uid, iid, manual)
     repo.add_to_pages(uid, iid, pages)

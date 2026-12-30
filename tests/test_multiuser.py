@@ -15,7 +15,7 @@ from backend.connectors.telegram_bot import TelegramConnector
 from backend.db import Repo
 from backend.main import create_app
 from backend.service import save_connector_config
-from .conftest import PW, FakeEmbedder, FakeTranscriber, bearer, make_settings, tagnames
+from .conftest import PW, FakeEmbedder, FakeTranscriber, bearer, make_settings, setup_admin, tagnames
 from .test_connectors import FakeTG, mail, upd
 
 PW2 = "another long passphrase"
@@ -53,9 +53,9 @@ def world(client, bob):
 
 
 # ---------- route enumeration: a new endpoint must be classified here or this test fails ----------
-PUBLIC = {"GET /health", "GET /api/v1/extension/info", "POST /api/v1/extension/pair", "GET /api/v1/auth/setup-status", "POST /api/v1/auth/setup", "POST /api/v1/auth/login", "POST /api/v1/auth/logout"}
+PUBLIC = {"GET /health", "GET /api/v1/extension/info", "POST /api/v1/extension/pair", "GET /api/v1/auth/setup-status", "POST /api/v1/auth/setup", "POST /api/v1/auth/login", "POST /api/v1/auth/logout", "POST /api/v1/auth/login/totp"}
 ADMIN_ONLY = {"GET /api/v1/update", "GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{uid}/disable", "POST /api/v1/users/{uid}/enable",
-              "POST /api/v1/users/{uid}/password", "DELETE /api/v1/users/{uid}", "PUT /api/v1/users/{uid}/mappings",
+              "POST /api/v1/users/{uid}/password", "POST /api/v1/users/{uid}/reset-totp", "DELETE /api/v1/users/{uid}", "PUT /api/v1/users/{uid}/mappings",
               "PUT /api/v1/settings/connectors/{name}", "POST /api/v1/settings/test-ai"}
 # endpoints that take someone else's object id: user B must get 404 for user A's id
 BY_ID = {
@@ -72,6 +72,7 @@ BY_ID = {
     "DELETE /api/v1/items/{iid}/checklist/{cid}": lambda c, w: c.delete(f"/api/v1/items/{w['chk']}/checklist/{w['cid']}"),
     "POST /api/v1/items/{iid}/convert": lambda c, w: c.post(f"/api/v1/items/{w['chk']}/convert", json={"to": "note"}),
     "GET /api/v1/media/{asset_id}": lambda c, w: c.get(f"/api/v1/media/{w['asset']}"),
+    "GET /api/v1/media/{asset_id}/preview": lambda c, w: c.get(f"/api/v1/media/{w['asset']}/preview"),
     "PATCH /api/v1/tags/{tid}": lambda c, w: c.patch(f"/api/v1/tags/{w['tag']}", json={"name": "mine", "color": "#112233"}),
     "DELETE /api/v1/tags/{tid}": lambda c, w: c.delete(f"/api/v1/tags/{w['tag']}"),
     "PATCH /api/v1/reminders/{rid}": lambda c, w: c.patch(f"/api/v1/reminders/{w['rem']}", json={"title": "x"}),
@@ -83,7 +84,7 @@ BY_ID = {
 # list/create endpoints with no foreign id: covered by the content tests below
 OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /api/v1/push/subscriptions", "DELETE /api/v1/push/subscriptions/{sid}", "GET /api/v1/items", "POST /api/v1/items", "POST /api/v1/capture", "GET /api/v1/tags", "POST /api/v1/tags",
             "GET /api/v1/reminders", "POST /api/v1/reminders", "POST /api/v1/ai/ask", "GET /api/v1/settings", "PUT /api/v1/settings",
-            "GET /api/v1/auth/me", "POST /api/v1/auth/password", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
+            "GET /api/v1/auth/me", "POST /api/v1/auth/password", "POST /api/v1/auth/logout-all", "DELETE /api/v1/auth/account", "POST /api/v1/auth/totp/setup", "POST /api/v1/auth/totp/confirm", "POST /api/v1/auth/totp/disable", "POST /api/v1/auth/totp/recovery-codes", "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens",
             # chat linking: session-only, covered by tests/test_pairing.py
             "GET /api/v1/settings/linked-accounts", "POST /api/v1/settings/pairing-code",
             "POST /api/v1/settings/extension-pairing-code", "GET /api/v1/extension/connection", "DELETE /api/v1/extension/connection", "GET /api/v1/extension/tags", "POST /api/v1/extension/capture",
@@ -91,6 +92,8 @@ OWN_ONLY = {"GET /api/v1/push/vapid", "GET /api/v1/push/subscriptions", "POST /a
             # batch B: cross-user cases are in tests/test_batch_b.py
             "POST /api/v1/items/bulk", "POST /api/v1/items/bulk/undo", "POST /api/v1/items/link", "POST /api/v1/items/reorder", "GET /api/v1/items/{iid}/related",
             "DELETE /api/v1/items/{iid}/related/{other}", "GET /api/v1/pages", "POST /api/v1/pages", "PATCH /api/v1/pages/{pid}",
+            # export: session-only, own library only; cross-user cases in tests/test_export.py
+            "POST /api/v1/export", "GET /api/v1/export/{download_id}",
             "DELETE /api/v1/pages/{pid}", "PUT /api/v1/pages/{pid}/items/{iid}", "DELETE /api/v1/pages/{pid}/items/{iid}"}
 
 
@@ -236,7 +239,7 @@ def test_api_responses_not_cacheable(client, world):
 def test_first_account_is_admin_and_no_public_signup(client, anon, bob):
     assert client.get("/api/v1/auth/me").json()["is_admin"] is True
     assert bob.get("/api/v1/auth/me").json()["is_admin"] is False
-    assert anon.post("/api/v1/auth/setup", json={"username": "x", "password": PW}).status_code == 409
+    assert setup_admin(anon, "x").status_code == 409
     assert anon.post("/api/v1/users", json={"username": "x", "password": PW}).status_code == 401
     assert bob.post("/api/v1/users", json={"username": "x", "password": PW}).status_code == 403
 
@@ -555,7 +558,7 @@ def test_migration_from_single_user_db(tmp_path):
     c = check_migrated(app, tmp_path)
     # tags are now per user
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 11
+    assert r.q1("PRAGMA user_version")["user_version"] == 14
     new, _ = add_user(c, app, "bob")
     assert new.post("/api/v1/tags", json={"name": "legacytag"}).status_code == 201
     assert new.get("/api/v1/items").json()["items"] == []
@@ -586,7 +589,7 @@ def test_migration_rolls_back_on_failure(tmp_path, monkeypatch):
     c.close()
     monkeypatch.undo()
     r = Repo(p)  # retry succeeds
-    assert r.q1("PRAGMA user_version")["user_version"] == 11 and r.get_user(1)["is_admin"] == 1
+    assert r.q1("PRAGMA user_version")["user_version"] == 14 and r.get_user(1)["is_admin"] == 1
 
 
 def test_migration_of_legacy_capture_db_filename(tmp_path):
@@ -605,10 +608,10 @@ def test_fresh_database_setup(tmp_path):
     app = create_app(cfg, embedder=FakeEmbedder(), transcriber=FakeTranscriber())
     assert bak_files(cfg.data_dir) == []  # nothing to back up
     r = app.state.cap.repo
-    assert r.q1("PRAGMA user_version")["user_version"] == 11 and r.user_count() == 0
+    assert r.q1("PRAGMA user_version")["user_version"] == 14 and r.user_count() == 0
     c = TestClient(app)
     assert c.get("/api/v1/auth/setup-status").json() == {"setup_required": True}
-    assert c.post("/api/v1/auth/setup", json={"username": "first", "password": PW}).status_code == 201
+    assert setup_admin(c, "first").status_code == 201
     assert c.get("/api/v1/auth/me").json()["is_admin"] is True
     assert c.post("/api/v1/capture", json={"text": "works on a fresh db"}).status_code == 201
 

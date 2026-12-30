@@ -1,17 +1,19 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { CheckSquare, Lock, LockOpen, Mic, Paperclip, Send, Square, X, Link as LinkIcon, Bell } from "lucide-react";
+import { CheckSquare, Lock, LockOpen, Mic, Paperclip, Send, Square, X, Link as LinkIcon, Bell, Hourglass } from "lucide-react";
 import { api } from "./api";
-import { ReminderButton, useToast } from "./ui";
+import { ExpiryButton, ReminderButton, useToast } from "./ui";
+import { shortDay } from "./expiry";
 import { errMsg, named } from "./util";
 
 export type ComposerHandle = { upload: (files: File[]) => Promise<void>; prefill: (t: string) => void };
 
 /** One capture call. Used by the composer, voice memos and drag-and-drop. */
-export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null }) {
+export async function captureForm(f: { text?: string; files?: File[]; checklist?: boolean; localOnly?: boolean; remindAt?: Date | null; expires?: string | null }) {
   const fd = new FormData();
   if (f.text) fd.set("text", f.text);
   if (f.checklist) fd.set("kind", "checklist");
   if (f.localOnly) fd.set("local_only", "true");
+  if (f.expires) fd.set("expires_at", f.expires);
   fd.set("source", "web");
   for (const file of f.files ?? []) fd.append("file", named(file, "upload"));
   const item = await api.capture(fd);
@@ -22,7 +24,7 @@ export async function captureForm(f: { text?: string; files?: File[]; checklist?
 export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Ref<ComposerHandle> }) {
   const [text, setText] = useState(""), [files, setFiles] = useState<File[]>([]);
   const [checklist, setChecklist] = useState(false), [localOnly, setLocalOnly] = useState(false);
-  const [remind, setRemind] = useState<Date | null>(null), [busy, setBusy] = useState(false), [focus, setFocus] = useState(false);
+  const [remind, setRemind] = useState<Date | null>(null), [expires, setExpires] = useState<string | null>(null), [busy, setBusy] = useState(false), [focus, setFocus] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null), pick = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const rec = useRecorder(async (blob) => {
@@ -36,8 +38,8 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
     if (busy || (!text.trim() && !files.length)) return;
     setBusy(true);
     try {
-      await captureForm({ text, files, checklist: checklist && !files.length, localOnly, remindAt: remind });
-      setText(""); setFiles([]); setRemind(null); setChecklist(false); onCaptured();
+      await captureForm({ text, files, checklist: checklist && !files.length, localOnly, remindAt: remind, expires });
+      setText(""); setFiles([]); setRemind(null); setExpires(null); setChecklist(false); onCaptured();
     } catch (e) { toast({ msg: errMsg(e) }); }
     setBusy(false);
   };
@@ -62,12 +64,14 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
         onChange={(e) => setText(e.target.value)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }}
         onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.length) { e.preventDefault(); setFiles((p) => [...p, ...fs]); } }} />
-      {(files.length > 0 || hint || remind || localOnly) && (
+      {(files.length > 0 || hint || remind || expires || localOnly) && (
         <div className="flex flex-wrap gap-2 px-4 pt-1">
           {hint && <span className="pill text-accent">{hint === "Link" ? <LinkIcon size={12} /> : <CheckSquare size={12} />}{hint} detected</span>}
           {localOnly && <span className="pill"><Lock size={12} />Local only</span>}
           {remind && <span className="pill"><Bell size={12} />{remind.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
             <button aria-label="Remove reminder" onClick={() => setRemind(null)}><X size={12} /></button></span>}
+          {expires && <span className="pill"><Hourglass size={12} />Expires {shortDay(expires)}
+            <button aria-label="Remove expiration" onClick={() => setExpires(null)}><X size={12} /></button></span>}
           {files.map((f, i) => (
             <span key={i} className="pill max-w-48"><span className="truncate">{f.name || "Pasted image"}</span>
               <button aria-label="Remove attachment" onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={12} /></button></span>
@@ -92,6 +96,7 @@ export function Composer({ onCaptured, ref }: { onCaptured: () => void; ref?: Re
         <button className={`icon-btn ${localOnly ? "on" : ""}`} aria-pressed={localOnly} aria-label="Local only (never sent to AI)" title="Local only: never sent to AI" onClick={() => setLocalOnly(!localOnly)}>
           {localOnly ? <Lock size={18} /> : <LockOpen size={18} />}</button>
         <ReminderButton onPick={setRemind} />
+        <ExpiryButton current={expires} onPick={setExpires} />
         <span className="ml-auto hidden text-xs text-mute sm:block">⌘↵ to stash</span>
         <button className="btn btn-primary ml-2 !min-h-9" disabled={busy || (!text.trim() && !files.length)} aria-label="Stash" onClick={submit}><Send size={15} />Stash</button>
       </div>

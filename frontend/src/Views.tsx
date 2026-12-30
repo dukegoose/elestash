@@ -276,7 +276,89 @@ function Tokens() {
   );
 }
 
-function Account({ me }: { me: Me }) {
+function SignOutEverywhere({ onSignedOut }: { onSignedOut: () => void }) {
+  const toast = useToast();
+  const [asking, setAsking] = useState(false), [integ, setInteg] = useState(false), [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await api.logoutAll(integ); onSignedOut(); }
+    catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }
+  };
+  return (
+    <>
+      {asking && (
+        <div className="p-3 text-[14px]" role="alertdialog" aria-label="Sign out everywhere">
+          <p>This signs out every web browser and device, including this one. You will need to sign in again.</p>
+          <label className="mt-3 flex cursor-pointer items-start gap-2">
+            <input type="checkbox" className="mt-0.5 h-5 w-5" checked={integ} onChange={(e) => setInteg(e.target.checked)} />
+            <span>Also disconnect API tokens, browser extensions, and push notifications</span>
+          </label>
+          <p className="mt-1 text-mute">Unchecked, those connections stay active. Email, Telegram, and Slack saving connections are only removed by deleting your account.</p>
+        </div>
+      )}
+      <div className="flex flex-wrap justify-end gap-2 p-3">
+        {asking && <button className="btn" disabled={busy} onClick={() => { setAsking(false); setInteg(false); }}>Cancel</button>}
+        <button className="btn" disabled={busy} onClick={asking ? go : () => setAsking(true)}>{busy ? "Signing out…" : asking ? "Sign out everywhere now" : "Sign out everywhere"}</button>
+      </div>
+    </>
+  );
+}
+
+function CopyBtn({ text, label = "Copy" }: { text: string; label?: string }) {
+  const toast = useToast();
+  return <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(text).then(() => toast({ msg: "Copied" }), () => toast({ msg: "Copy failed; select the text instead" }))}>{label}</button>;
+}
+
+function RecoveryCodes({ codes, done }: { codes: string[]; done: () => void }) {
+  return (
+    <div className="p-3 text-[14px]" role="alertdialog" aria-label="Recovery codes">
+      <p>Save these recovery codes somewhere safe. Each works once if you lose your authenticator. They are shown only now.</p>
+      <pre className="my-2 select-all rounded bg-sunk p-3 font-mono text-[15px]">{codes.join("\n")}</pre>
+      <div className="flex justify-end gap-2"><CopyBtn text={codes.join("\n")} /><button className="btn btn-primary" onClick={done}>I saved them</button></div>
+    </div>
+  );
+}
+
+function TwoFactor({ enabled, onChanged }: { enabled: boolean; onChanged: () => void }) {
+  const toast = useToast(), qc = onChanged;
+  const [mode, setMode] = useState<"" | "setup" | "key" | "disable" | "regen">(""), [pw, setPw] = useState(""), [code, setCode] = useState("");
+  const [key, setKey] = useState<{ secret: string; otpauth_url: string } | null>(null), [codes, setCodes] = useState<string[] | null>(null), [busy, setBusy] = useState(false);
+  const reset = () => { setMode(""); setPw(""); setCode(""); setKey(null); setBusy(false); };
+  const run = async (f: () => Promise<void>) => { setBusy(true); try { await f(); } catch (e) { toast({ msg: errMsg(e) }); } setBusy(false); };
+  const finish = () => { setCodes(null); reset(); qc(); };
+  if (codes) return <RecoveryCodes codes={codes} done={finish} />;
+  const pwRow = <Row label="Current password"><input className={field} type="password" autoComplete="current-password" aria-label="Current password for two-factor" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} /></Row>;
+  const codeRow = <Row label="Code" hint="Authenticator or recovery code"><input className={field} autoComplete="one-time-code" aria-label="Authenticator or recovery code" value={code} onChange={(e) => setCode(e.target.value)} /></Row>;
+  return (
+    <>
+      <Row label="Two-factor sign-in" hint={enabled ? "Asks for an authenticator code after your password" : "Off"}><span className="text-[15px] text-mute">{enabled ? "Enabled" : "Not set up"}</span></Row>
+      {mode === "setup" && pwRow}
+      {mode === "key" && key && (
+        <div className="space-y-2 p-3 text-[14px]">
+          <p>Add this key to your authenticator app (choose “enter a setup key”), then type the 6-digit code it shows. Nothing is sent to any other service.</p>
+          <div className="flex items-center gap-2"><code className="select-all break-all rounded bg-sunk px-2 py-1 font-mono text-[15px]">{key.secret}</code><CopyBtn text={key.secret} /></div>
+          <p><a className="underline" href={key.otpauth_url}>Open in authenticator app</a></p>
+          <input className="input" inputMode="numeric" autoComplete="one-time-code" aria-label="6-digit code" placeholder="123456" maxLength={7} autoFocus value={code} onChange={(e) => setCode(e.target.value)} />
+        </div>
+      )}
+      {(mode === "disable" || mode === "regen") && <>{pwRow}{codeRow}</>}
+      <div className="flex flex-wrap justify-end gap-2 p-3">
+        {mode && <button className="btn" disabled={busy} onClick={reset}>Cancel</button>}
+        {!enabled && !mode && <button className="btn" onClick={() => setMode("setup")}>Set up two-factor sign-in</button>}
+        {mode === "setup" && <button className="btn btn-primary" disabled={busy || !pw} onClick={() => run(async () => { setKey(await api.totpSetup(pw)); setPw(""); setMode("key"); })}>Continue</button>}
+        {mode === "key" && <button className="btn btn-primary" disabled={busy || !code.trim()} onClick={() => run(async () => { const r = await api.totpConfirm(code); setCodes(r.recovery_codes); toast({ msg: "Two-factor sign-in is on. Other devices were signed out." }); })}>Turn on</button>}
+        {enabled && !mode && <>
+          <button className="btn" onClick={() => setMode("regen")}>Regenerate recovery codes</button>
+          <button className="btn btn-danger" onClick={() => setMode("disable")}>Disable two-factor sign-in</button>
+        </>}
+        {mode === "regen" && <button className="btn btn-primary" disabled={busy || !pw || !code.trim()} onClick={() => run(async () => { setCodes((await api.totpRecovery(pw, code)).recovery_codes); })}>Regenerate</button>}
+        {mode === "disable" && <button className="btn btn-danger" disabled={busy || !pw || !code.trim()} onClick={() => run(async () => { await api.totpDisable(pw, code); toast({ msg: "Two-factor sign-in is off" }); reset(); qc(); })}>Disable</button>}
+      </div>
+    </>
+  );
+}
+
+function Account({ me, onSignedOut, onChanged }: { me: Me; onSignedOut: () => void; onChanged: () => void }) {
   const toast = useToast();
   const [cur, setCur] = useState(""), [pw, setPw] = useState(""), [pw2, setPw2] = useState(""), [busy, setBusy] = useState(false);
   const save = async () => {
@@ -298,6 +380,44 @@ function Account({ me }: { me: Me }) {
       {pwField("New password", pw, setPw, "new-password")}
       {pwField("Confirm new", pw2, setPw2, "new-password")}
       <div className="flex justify-end p-3"><button className="btn btn-primary" disabled={busy || !cur || !pw} onClick={save}>Change password</button></div>
+      <TwoFactor enabled={me.totp_enabled} onChanged={onChanged} />
+      <SignOutEverywhere onSignedOut={onSignedOut} />
+    </Group>
+  );
+}
+
+function YourData({ totp }: { totp: boolean }) {
+  const toast = useToast();
+  const [trash, setTrash] = useState(false), [asking, setAsking] = useState(false), [pw, setPw] = useState(""), [otp, setOtp] = useState(""), [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.exportLibrary(pw, trash, otp);
+      setPw(""); setOtp(""); setAsking(false);
+      const a = document.createElement("a"); // the browser streams the ZIP to disk; nothing is buffered in JS
+      a.href = r.download_url; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+      toast({ msg: r.missing_files.length ? `Download started. ${r.missing_files.length} file(s) were missing on the server: ${r.missing_files.map((f) => f.filename).join(", ")}` : "Download started" });
+    } catch (e) { toast({ msg: errMsg(e) }); }
+    setBusy(false);
+  };
+  return (
+    <Group title="Your data" footer="A ZIP with all your items, notes as Markdown, and original files. It is private to you; keep it safe. Archived and Local only items are included.">
+      <Row label="Include Trash"><input type="checkbox" className="h-5 w-5 cursor-pointer" aria-label="Include Trash" checked={trash} onChange={(e) => setTrash(e.target.checked)} /></Row>
+      {asking && (
+        <Row label="Current password">
+          <input className={field} type="password" autoComplete="current-password" aria-label="Current password for export" autoFocus value={pw}
+            onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && !busy && go()} />
+        </Row>
+      )}
+      {asking && totp && (
+        <Row label="Two-factor code" hint="Authenticator or recovery code">
+          <input className={field} autoComplete="one-time-code" aria-label="Two-factor code for export" value={otp} onChange={(e) => setOtp(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && otp && !busy && go()} />
+        </Row>
+      )}
+      <div className="flex flex-wrap justify-end gap-2 p-3">
+        {asking && <button className="btn" disabled={busy} onClick={() => { setAsking(false); setPw(""); setOtp(""); }}>Cancel</button>}
+        <button className="btn btn-primary" disabled={busy || (asking && (!pw || (totp && !otp.trim())))} onClick={asking ? go : () => setAsking(true)}>{busy ? "Preparing…" : "Download my library"}</button>
+      </div>
     </Group>
   );
 }
@@ -351,6 +471,7 @@ function UserEditor({ u, reload }: { u: UserRow; reload: () => void }) {
         <Row label="New password"><input className={field} type="password" autoComplete="new-password" aria-label={`New password for ${u.username}`} value={pw} onChange={(e) => setPw(e.target.value)} /></Row>
         <div className="flex flex-wrap justify-end gap-2 px-3">
           <button className="btn" disabled={pw.length < 10} onClick={() => run(api.resetPassword(u.id, pw).then(() => setPw("")), "Password reset. They were signed out.")}>Reset password</button>
+          {u.totp_enabled && <button className="btn" onClick={() => confirm(`Turn off two-factor sign-in for ${u.username}? They will be signed out.`) && run(api.resetTotp(u.id), "Two-factor sign-in reset. They were signed out.")}>Reset 2FA</button>}
           <button className="btn" onClick={() => run(api.userAction(u.id, u.disabled ? "enable" : "disable"), u.disabled ? "Account enabled" : "Account disabled")}>{u.disabled ? "Enable" : "Disable"}</button>
           <button className="btn btn-danger" onClick={() => confirm(`Remove ${u.username} and permanently delete their whole library?`) && run(api.removeUser(u.id), "User removed")}>Remove</button>
         </div>
@@ -375,7 +496,7 @@ function Users() {
             <span className="min-w-0 flex-1 truncate">{u.username}</span>
             <span className="text-xs text-mute">{u.is_admin ? "Administrator" : u.disabled ? "Disabled" : "Active"}</span>
           </summary>
-          <UserEditor key={JSON.stringify([u.mappings, u.disabled])} u={u} reload={load} />
+          <UserEditor key={JSON.stringify([u.mappings, u.disabled, u.totp_enabled])} u={u} reload={load} />
         </details>
       ))}
       <div className="space-y-2 border-t border-line p-4">
@@ -404,11 +525,13 @@ function AppearanceExtras() {
   </>);
 }
 
-export function SettingsView({ density, setDensity, onTour }: { density: string; setDensity: (d: string) => void; onTour: () => void }) {
+export function SettingsView({ density, setDensity, onTour, onSignedOut }: { density: string; setDensity: (d: string) => void; onTour: () => void; onSignedOut: () => void }) {
   const toast = useToast();
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
   const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
   useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); setRt(s.default_reminder_time); setChans(s.delivery_channels); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [ocr, setOcr] = useState(true);
+  useEffect(() => { api.settings().then((s) => setOcr(s.ocr_enabled !== false)).catch(() => {}); }, []);
   const [dg, setDg] = useState({ on: false, hour: 8, channel: "chat" });
   useEffect(() => { api.settings().then((s) => setDg({ on: s.digest_enabled, hour: s.digest_hour, channel: s.digest_channel })).catch(() => {}); }, []);
   const putDigest = (n: typeof dg) => { setDg(n); api.putSettings({ digest_enabled: n.on, digest_hour: n.hour, digest_channel: n.channel }).catch((er) => toast({ msg: errMsg(er) })); };
@@ -436,6 +559,11 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
               <button key={d} aria-pressed={density === d} className={`min-h-8 rounded-md px-3 text-sm capitalize ${density === d ? "bg-card shadow-sm" : "text-mute"}`} onClick={() => setDensity(d)}>{d}</button>
             ))}
           </div>
+        </Row>
+      </Group>
+      <Group title="Images & search">
+        <Row label="Recognize text in images" hint="Off stops new text recognition and backfill for your account. Text already recognized stays searchable unless the item is deleted.">
+          <Switch on={ocr} label="Recognize text in images" onChange={(v) => { setOcr(v); api.putSettings({ ocr_enabled: v }).catch((er) => { setOcr(!v); toast({ msg: errMsg(er) }); }); }} />
         </Row>
       </Group>
       <Group title="Reminders">
@@ -467,7 +595,8 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         </>}
       </Group>
       <Group title="Help"><Row label="Welcome tour"><button className="btn" onClick={onTour}>Replay</button></Row></Group>
-      {me && <Account me={me} />}
+      {me && <Account me={me} onSignedOut={onSignedOut} onChanged={() => api.me().then(setMe).catch(() => {})} />}
+      <div id="your-data"><YourData totp={!!me?.totp_enabled} /></div>
       {me && <ChatAccounts enabled={chat} />}
       <BrowserExtension />
       <Tokens />
@@ -500,6 +629,37 @@ export function SettingsView({ density, setDensity, onTour }: { density: string;
         ]}
         extra={<button className="btn" disabled={testing} onClick={test}>{testing ? "Testing…" : "Test Connection"}</button>} />
       </>}
+      {me && !me.is_admin && <DeleteAccount me={me} onDeleted={onSignedOut} />}
+    </div>
+  );
+}
+
+function DeleteAccount({ me, onDeleted }: { me: Me; onDeleted: () => void }) {
+  const toast = useToast();
+  const [asking, setAsking] = useState(false), [pw, setPw] = useState(""), [otp, setOtp] = useState(""), [name, setName] = useState(""), [busy, setBusy] = useState(false);
+  const ready = !!pw && name === me.username && (!me.totp_enabled || !!otp.trim());
+  const go = async () => {
+    setBusy(true);
+    try { await api.deleteAccount(pw, name, otp); onDeleted(); }
+    catch (e) { toast({ msg: errMsg(e) }); setBusy(false); }
+  };
+  return (
+    <div className="mt-8 border-t border-line pt-6">
+      <Group title="Delete account">
+        {asking && (
+          <div className="p-3 text-[14px]" role="alertdialog" aria-label="Delete account">
+            <p><button type="button" className="underline" onClick={() => document.getElementById("your-data")?.scrollIntoView({ behavior: "smooth" })}>Download my library first</button> (see Your data above); you cannot get it back afterwards.</p>
+            <p className="mt-2">Deleting is immediate and permanent. All your items, Trash, media files, reminders, integrations, and email/Telegram/Slack connections are removed. Older server backups keep your data until those backups are removed.</p>
+          </div>
+        )}
+        {asking && <Row label="Current password"><input className={field} type="password" autoComplete="current-password" aria-label="Current password to delete account" value={pw} onChange={(e) => setPw(e.target.value)} /></Row>}
+        {asking && me.totp_enabled && <Row label="Two-factor code" hint="Authenticator or recovery code"><input className={field} autoComplete="one-time-code" aria-label="Two-factor code to delete account" value={otp} onChange={(e) => setOtp(e.target.value)} /></Row>}
+        {asking && <Row label="Type your username" hint={me.username}><input className={field} autoComplete="off" aria-label="Type your username to confirm" value={name} onChange={(e) => setName(e.target.value)} /></Row>}
+        <div className="flex flex-wrap justify-end gap-2 p-3">
+          {asking && <button className="btn" disabled={busy} onClick={() => { setAsking(false); setPw(""); setOtp(""); setName(""); }}>Cancel</button>}
+          <button className="btn btn-danger" disabled={busy || (asking && !ready)} onClick={asking ? go : () => setAsking(true)}>{busy ? "Deleting…" : asking ? "Permanently delete my account" : "Delete my account"}</button>
+        </div>
+      </Group>
     </div>
   );
 }
