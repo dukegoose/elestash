@@ -17,7 +17,7 @@ from .db import Repo
 from .deps import is_https
 from .media import Transcriber
 from .reminders import scheduler_loop
-from .routes import ai, auth, export, extension, health, items, push, reminders, settings, tags, updates, users
+from .routes import ai, auth, export, extension, health, items, push, reminders, settings, tags, updates, usage, users
 from .search import Embedder
 from .service import PAIR_ALPHABET, AppState
 from .updates import update_loop
@@ -140,7 +140,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                   redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.cap = state
     app.add_middleware(SecurityHeaders, cfg=cfg)
-    for m in (health, auth, export, extension, users, items, tags, reminders, settings, ai, push, updates):
+    for m in (health, auth, export, extension, users, items, tags, reminders, settings, ai, push, updates, usage):
         app.include_router(m.router)
 
     if (DIST / "index.html").is_file():
