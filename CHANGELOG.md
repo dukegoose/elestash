@@ -1,8 +1,13 @@
 # Changelog
 
-All notable changes to Elestash are listed here, newest first. The project version is `0.6.3` (see `pyproject.toml`). The browser extension has its own version, `0.10.1`.
+All notable changes to Elestash are listed here, newest first. The project version is `0.6.4` (see `pyproject.toml`). The browser extension has its own version, `0.10.1`.
 
 ## Unreleased
+
+## 0.6.4 - 2026-12-30
+
+- **Fix: image text lost on photos of a page on a dark background**: a light page photographed on a dark surface (for example a recipe card on a counter) lost the first characters of many lines, because Tesseract's global threshold was pulled down by the background. Elestash now detects such photos with a cheap check on a small grayscale copy and reads them with a local threshold in single-column mode; if that pass fails or finds nothing, the usual settings run within the same time limit. Other images, including screenshots, are read as before. The stored photo is never changed or cropped.
+- **One-time refresh of existing image text**: after the upgrade, finished image text is redone once for existing photos that match the check, newest first, behind new uploads, one at a time. It replaces only the recognized text (search and meaning search update), keeps the old text if the new pass fails or finds nothing, and skips Trash, expired items, PDFs, failed or skipped images and people who turned OCR off. It does not run when `ELESTASH_OCR_BACKFILL=false`. Progress is kept in the database so a restart resumes it. No new setting.
 
 ## 0.6.3 - 2026-12-30
 
