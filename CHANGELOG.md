@@ -4,6 +4,7 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Fix: update notice that never clears**: if `/sw.js` reaches the browser with different bytes each time while the build is the same, the browser keeps installing a waiting worker, so "A new version of Elestash is ready" stayed on screen and **Check for updates** said a new version was ready even on the latest version. Elestash now compares the waiting worker's build with the active worker's build and only announces a real new build. If the same build is still waiting after **Reload**, the notice is not shown again for it.
 ## 0.6.2 - 2026-12-30
 
 - **Fix: update notice stuck after Reload**: **Reload** on the "new version is ready" notice now always ends on the new version, even when another tab already took the update or the browser never signals the switch (it reloads after about 2.5 s). Other open tabs keep a working notice instead of a dead one, and **Check for updates** only says a new version is ready when one is actually waiting.

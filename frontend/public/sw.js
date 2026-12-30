@@ -52,6 +52,10 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("message", (e) => {
   const t = e.data && e.data.type, reply = () => e.ports && e.ports[0] && e.ports[0].postMessage("done");
   if (t === "SKIP_WAITING") self.skipWaiting();
+  else if (t === "GET_BUILD") { // the page compares build ids: a waiting worker with the active worker's build is not a new version
+    const port = e.ports && e.ports[0];
+    if (port) port.postMessage({ build: BUILD });
+  }
   else if (t === "CLEAR_SHELL") { // sign-out: drop every cached app file, then rebuild only the public shell if the server answers
     e.waitUntil((async () => {
       await Promise.all((await caches.keys()).filter((k) => k.startsWith(PREFIX)).map((k) => caches.delete(k)));
