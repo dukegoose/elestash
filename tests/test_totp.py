@@ -278,7 +278,7 @@ def test_local_cli(client, app, state, tmp_path):
 
 def test_migration(tmp_path):
     p = tmp_path / "x.db"
-    assert db.SCHEMA_VERSION == 13
+    assert db.SCHEMA_VERSION == 14
     r = db.Repo(p)
     tables = lambda r: {x["name"] for x in r.q("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"user_totp", "totp_recovery", "login_challenges"} <= tables(r)
@@ -289,12 +289,12 @@ def test_migration(tmp_path):
     r.conn.execute("PRAGMA user_version=12")
     r.close()
     r = db.Repo(p)
-    assert r.q1("PRAGMA user_version")["user_version"] == 13
+    assert r.q1("PRAGMA user_version")["user_version"] == 14
     assert {"user_totp", "totp_recovery", "login_challenges"} <= tables(r)
     assert r.get_user(uid)["totp_enabled"] is False
     assert list(tmp_path.glob("x.db.pre-v13-*.bak"))
     r.close()
     r = db.Repo(p)  # idempotent
-    assert r.q1("PRAGMA user_version")["user_version"] == 13 and r.get_user(uid)["username"] == "old"
+    assert r.q1("PRAGMA user_version")["user_version"] == 14 and r.get_user(uid)["username"] == "old"
     r.remove_user(uid)
     r.close()

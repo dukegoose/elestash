@@ -17,6 +17,10 @@ services:
       ELESTASH_WHISPER_MODEL: ${ELESTASH_WHISPER_MODEL:-base}
       ELESTASH_EMBED_MODEL: ${ELESTASH_EMBED_MODEL:-BAAI/bge-small-en-v1.5}
       ELESTASH_DISABLE_LINK_PREVIEWS: ${ELESTASH_DISABLE_LINK_PREVIEWS:-false}
+      ELESTASH_OCR: ${ELESTASH_OCR:-true}  # recognize text in images, on your server
+      ELESTASH_PDF_PREVIEWS: ${ELESTASH_PDF_PREVIEWS:-true}  # first-page PDF previews on cards
+      ELESTASH_OCR_LANGS: ${ELESTASH_OCR_LANGS:-eng}  # Tesseract languages; only English is bundled
+      ELESTASH_OCR_BACKFILL: ${ELESTASH_OCR_BACKFILL:-true}  # process existing images and PDFs after upgrade
       ELESTASH_UPDATE_CHECK: ${ELESTASH_UPDATE_CHECK:-true}  # false = never check GitHub for a newer version
       ELESTASH_COOKIE_SECURE: ${ELESTASH_COOKIE_SECURE:-false}  # true once behind HTTPS
       ELESTASH_ENABLE_API_DOCS: ${ELESTASH_ENABLE_API_DOCS:-false}  # true exposes /api/docs and /api/openapi.json

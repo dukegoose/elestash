@@ -110,6 +110,16 @@ export function Drawer({ id, pages, onOpen, onClose, onChange }: { id: number; p
                 <LinkCard item={item} />
                 <BrowserMeta meta={item.meta?.browser} />
                 <Media item={item} full />
+                {item.assets.some((a) => a.mime.startsWith("image/") && a.ocr_text?.trim()) && (
+                  <details className="rounded-xl bg-sunk p-3 text-sm">
+                    <summary className="cursor-pointer font-medium text-mute">Recognized text</summary>
+                    <div className="mt-2 space-y-2">
+                      {item.assets.filter((a) => a.mime.startsWith("image/") && a.ocr_text?.trim()).map((a) => (
+                        <p key={a.id} className="whitespace-pre-wrap break-words leading-5 [overflow-wrap:anywhere]">{a.ocr_text}</p>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 {sug && (sug.tags.length > 0 || sug.pages.length > 0 || sug.reminder) && (
                   <section aria-label="Suggestions" className="card space-y-2 p-4">
                     <h3 className="text-sm font-semibold text-mute">Suggestions</h3>

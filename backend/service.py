@@ -11,7 +11,7 @@ from typing import Any, BinaryIO
 
 from . import security
 from .config import Settings
-from .db import Repo, auto_tags_for, extract_hashtags, norm_color
+from .db import PREVIEW_PREFIX, Repo, auto_tags_for, extract_hashtags, norm_color
 from .media import Transcriber
 from .search import Embedder
 
@@ -42,6 +42,7 @@ class AppState:
     ext_pair_ip: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(5, 600))  # failed extension exchanges per client IP
     ext_pair_global: security.RateLimiter = field(default_factory=lambda: security.RateLimiter(30, 600))
     worker: Any = None
+    ocr_ready: bool = False  # Tesseract found with the requested languages
     connectors: dict = field(default_factory=dict)
     setup_code: str | None = None  # in memory only; set while no administrator exists
     setup_code_generated: bool = False
@@ -52,7 +53,8 @@ class AppState:
 
     def unlink(self, names):
         for name in names:
-            (self.settings.upload_dir / name).unlink(missing_ok=True)
+            d = self.settings.preview_dir if name.startswith(PREVIEW_PREFIX) else self.settings.upload_dir
+            (d / name.removeprefix(PREVIEW_PREFIX)).unlink(missing_ok=True)
 
     def expire_items(self) -> int:
         return self.repo.expire_due()

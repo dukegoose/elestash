@@ -530,6 +530,8 @@ export function SettingsView({ density, setDensity, onTour, onSignedOut }: { den
   const [tz, setTz] = useState("UTC"), [me, setMe] = useState<Me | null>(null), [chat, setChat] = useState({ telegram: false, slack: false });
   const [rt, setRt] = useState("09:00"), [chans, setChans] = useState<string[] | null>(null);
   useEffect(() => { api.settings().then((s) => { setTz(s.timezone); setChat(s.chat_enabled); setRt(s.default_reminder_time); setChans(s.delivery_channels); }).catch(() => {}); api.me().then(setMe).catch(() => {}); }, []);
+  const [ocr, setOcr] = useState(true);
+  useEffect(() => { api.settings().then((s) => setOcr(s.ocr_enabled !== false)).catch(() => {}); }, []);
   const [dg, setDg] = useState({ on: false, hour: 8, channel: "chat" });
   useEffect(() => { api.settings().then((s) => setDg({ on: s.digest_enabled, hour: s.digest_hour, channel: s.digest_channel })).catch(() => {}); }, []);
   const putDigest = (n: typeof dg) => { setDg(n); api.putSettings({ digest_enabled: n.on, digest_hour: n.hour, digest_channel: n.channel }).catch((er) => toast({ msg: errMsg(er) })); };
@@ -557,6 +559,11 @@ export function SettingsView({ density, setDensity, onTour, onSignedOut }: { den
               <button key={d} aria-pressed={density === d} className={`min-h-8 rounded-md px-3 text-sm capitalize ${density === d ? "bg-card shadow-sm" : "text-mute"}`} onClick={() => setDensity(d)}>{d}</button>
             ))}
           </div>
+        </Row>
+      </Group>
+      <Group title="Images & search">
+        <Row label="Recognize text in images" hint="Off stops new text recognition and backfill for your account. Text already recognized stays searchable unless the item is deleted.">
+          <Switch on={ocr} label="Recognize text in images" onChange={(v) => { setOcr(v); api.putSettings({ ocr_enabled: v }).catch((er) => { setOcr(!v); toast({ msg: errMsg(er) }); }); }} />
         </Row>
       </Group>
       <Group title="Reminders">

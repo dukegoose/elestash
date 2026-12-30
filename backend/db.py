@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 UNSET = object()
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 # v2 = multi-user. v3 = chat pairing codes. v4 = indexes only. v5 = nested/hidden tags. v6 = pages + item links. v7 = order/colour. v8 = list sub-items + tag trigger keywords. AUTOINCREMENT so a deleted user's id is never handed to a new account.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -91,6 +91,13 @@ def _stmts(script: str):
             buf = ""
 
 
+PREVIEW_PREFIX = "preview:"  # marks a previews-dir name in the file lists returned by hard_delete / remove_user
+
+
+def PREVIEW_PREFIX_LIST(rows) -> list[str]:
+    return [PREVIEW_PREFIX + r["f"] for r in rows if r["f"]]
+
+
 def prefs_key(uid: int) -> str:
     return f"prefs:{uid}"
 
@@ -135,6 +142,11 @@ CREATE INDEX IF NOT EXISTS idx_items_feed2 ON items(user_id, deleted_at, archive
 V12_COLS = {"items": {"expires_at": "TEXT"}}  # UTC, NULL = never expires
 SCHEMA_V12 = """
 CREATE INDEX IF NOT EXISTS idx_items_expires_at ON items(expires_at) WHERE expires_at IS NOT NULL AND deleted_at IS NULL;
+"""
+# v14 = image text search and PDF previews. preview_filename lives in <data_dir>/previews and is never sent to clients.
+SCHEMA_V14 = """
+CREATE TABLE IF NOT EXISTS asset_processing(asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+  ocr_status TEXT, ocr_text TEXT, ocr_error TEXT, preview_status TEXT, preview_filename TEXT, preview_error TEXT, updated_at TEXT);
 """
 # v13 = two-factor sign-in. user ids are INTEGER (as users.id), so the FKs are too.
 SCHEMA_V13 = """
@@ -325,6 +337,8 @@ class Repo:
                     c.execute(st)
                 for st in _stmts(SCHEMA_V13):
                     c.execute(st)
+                for st in _stmts(SCHEMA_V14):
+                    c.execute(st)
                 c.execute("INSERT OR IGNORE INTO kv VALUES('server:instance_id', ?)", (json.dumps(secrets.token_hex(16)),))
                 c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 if c.execute("PRAGMA foreign_key_check").fetchall():
@@ -488,6 +502,8 @@ class Repo:
         with self.tx():
             files = [r["stored_name"] for r in self.q("SELECT a.stored_name FROM assets a JOIN items i ON i.id=a.item_id "
                                                       "WHERE i.user_id=?", uid)]
+            files += PREVIEW_PREFIX_LIST(self.q("SELECT p.preview_filename f FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                "JOIN items i ON i.id=a.item_id WHERE i.user_id=?", uid))
             self.x("DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE user_id=?)", uid)
             self.x("DELETE FROM kv WHERE key=?", prefs_key(uid))
             self.x("DELETE FROM kv WHERE key=?", f"rpending:{uid}")
@@ -864,6 +880,43 @@ class Repo:
     def get_asset(self, uid, asset_id):
         return self.q1("SELECT a.*, i.deleted_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.user_id=?", asset_id, uid)
 
+    # ---- image text / PDF previews (worker + media route; callers have checked ownership where it matters) ----
+    def asset_proc(self, asset_id):
+        return self.q1("SELECT * FROM asset_processing WHERE asset_id=?", asset_id) or {}
+
+    def set_proc(self, asset_id, **f) -> bool:
+        """Upsert processing state; False if the asset no longer exists (deleted mid-processing: discard the result)."""
+        cols = list(f)
+        return self.n(f"INSERT INTO asset_processing(asset_id,{','.join(cols)},updated_at) SELECT id,{','.join('?' * len(cols))},? FROM assets WHERE id=? "
+                      f"ON CONFLICT(asset_id) DO UPDATE SET {','.join(f'{c}=excluded.{c}' for c in cols)},updated_at=excluded.updated_at",
+                      *f.values(), now_iso(), asset_id) > 0
+
+    def asset_job(self, asset_id):
+        """Asset + owner + whether its item is live (not in Trash, not past its expiry); None if gone."""
+        r = self.q1("SELECT a.id,a.item_id,a.stored_name,a.kind,i.user_id,i.deleted_at,i.expires_at FROM assets a JOIN items i ON i.id=a.item_id WHERE a.id=?", asset_id)
+        if r:
+            r["live"] = r["deleted_at"] is None and not (r["expires_at"] and r["expires_at"] <= now_iso())
+        return r
+
+    def ocr_block(self, iid) -> str:
+        return "\n\n".join(r["ocr_text"] for r in self.q("SELECT p.ocr_text FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                         "WHERE a.item_id=? AND p.ocr_text<>'' ORDER BY a.rowid", iid))
+
+    def set_content_quiet(self, iid, content):
+        """Replace extracted text without touching updated_at, then refresh keyword search."""
+        self.x("UPDATE items SET content=? WHERE id=?", content, iid)
+        self.reindex(iid)
+
+    def assets_needing_work(self, uid=None) -> list[str]:
+        """Live (not trashed, not expired) JPEG/PNG/WebP/PDF assets with unfinished OCR or preview work, newest first."""
+        now = now_iso()
+        return [r["id"] for r in self.q(
+            "SELECT a.id FROM assets a JOIN items i ON i.id=a.item_id LEFT JOIN asset_processing p ON p.asset_id=a.id "
+            "WHERE i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>?)  "
+            "AND ((lower(a.stored_name) GLOB '*.jp*g' OR lower(a.stored_name) GLOB '*.png' OR lower(a.stored_name) GLOB '*.webp') AND (p.ocr_status IS NULL OR p.ocr_status='pending') "
+            "  OR lower(a.stored_name) GLOB '*.pdf' AND (p.preview_status IS NULL OR p.preview_status='pending')) "
+            + ("AND i.user_id=? " if uid else "") + "ORDER BY i.created_at DESC, a.rowid DESC", *( [now] + ([uid] if uid else []) ))]
+
     def get_item(self, uid, iid, full=True):
         r = self.q1(f"SELECT {_FULL} FROM items i WHERE i.id=? AND i.user_id=?", iid, uid)
         return self._hydrate([r], full)[0] if r else None
@@ -880,9 +933,13 @@ class Repo:
         for t in self.q(f"SELECT it.item_id, t.name, t.color, it.auto FROM item_tags it JOIN tags t ON t.id=it.tag_id "
                         f"WHERE it.item_id IN ({ph}) ORDER BY t.name", *ids):
             tags.setdefault(t["item_id"], []).append({"name": t["name"], "color": t["color"], "auto": bool(t["auto"])})
-        for a in self.q(f"SELECT id,item_id,original_name,mime,size,kind FROM assets WHERE item_id IN ({ph})", *ids):
+        for a in self.q(f"SELECT a.id,a.item_id,a.original_name,a.mime,a.size,a.kind,p.ocr_status,p.ocr_text,(p.preview_status='done' AND p.preview_filename IS NOT NULL) hp "
+                        f"FROM assets a LEFT JOIN asset_processing p ON p.asset_id=a.id WHERE a.item_id IN ({ph})", *ids):
             assets.setdefault(a["item_id"], []).append({"id": a["id"], "filename": a["original_name"], "mime": a["mime"],
-                                                        "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}"})
+                                                        "size": a["size"], "kind": a["kind"], "url": f"/api/v1/media/{a['id']}",
+                                                        "has_preview": bool(a["hp"]), "preview_url": f"/api/v1/media/{a['id']}/preview" if a["hp"] else None,
+                                                        "ocr_status": a["ocr_status"],
+                                                        "ocr_text": a["ocr_text"] if full or a["ocr_text"] is None else a["ocr_text"][:300]})
         for c in self.q(f"SELECT id,item_id,text,done,position,parent_id FROM checklist_items WHERE item_id IN ({ph}) ORDER BY position,id", *ids):
             checks.setdefault(c["item_id"], []).append({"id": c["id"], "text": c["text"], "done": bool(c["done"]), "position": c["position"],
                                                         "parent_id": c["parent_id"]})
@@ -1194,8 +1251,10 @@ class Repo:
         for iid in ids:
             if not self.owns(uid, iid):
                 continue
-            files += [a["stored_name"] for a in self.q("SELECT stored_name FROM assets WHERE item_id=?", iid)]
-            with self.lock:
+            with self.lock:  # list + delete atomically so a preview saved mid-delete is never orphaned
+                files += [a["stored_name"] for a in self.q("SELECT stored_name FROM assets WHERE item_id=?", iid)]
+                files += PREVIEW_PREFIX_LIST(self.q("SELECT p.preview_filename f FROM asset_processing p JOIN assets a ON a.id=p.asset_id "
+                                                    "WHERE a.item_id=?", iid))
                 self.conn.execute("DELETE FROM items_fts WHERE rowid=?", (iid,))
                 self.conn.execute("DELETE FROM items WHERE id=? AND user_id=?", (iid, uid))
         self._emb_drop(uid)

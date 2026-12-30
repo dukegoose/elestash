@@ -1,7 +1,8 @@
 import type { UpdateInfo } from "./updateNotice";
 // Typed client for /api/v1. Same-origin cookie auth; browser adds the Origin header the backend CSRF check needs.
 export type Tag = { name: string; color: string; auto: boolean };
-export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string };
+export type Asset = { id: string; filename: string; mime: string; size: number; kind: string; url: string;
+  has_preview?: boolean; preview_url?: string | null; ocr_status?: string | null; ocr_text?: string | null };
 export type Check = { id: number; text: string; done: boolean; position: number; parent_id: number | null };
 export type Item = {
   id: number; title: string; body: string; content: string; kind: string; url: string | null; source: string;
@@ -22,7 +23,7 @@ export type LinkedAccount = { kind: "telegram" | "slack"; external_id: string };
 export type Settings = {
   theme: string; timezone: string; preferences: Record<string, any>; ai_enabled: boolean; chat_enabled: { telegram: boolean; slack: boolean };
   default_reminder_time: string; delivery_channels: string[] | null;
-  digest_enabled: boolean; digest_hour: number; digest_channel: string;
+  digest_enabled: boolean; digest_hour: number; digest_channel: string; ocr_enabled?: boolean;
   connectors?: { imap: Record<string, any>; telegram: Record<string, any>; slack: Record<string, any>; ai: Record<string, any> }; // administrator only
 };
 
@@ -132,7 +133,7 @@ export const api = {
   pushKey: () => get<{ key: string }>("/api/v1/push/vapid").then((r) => r.key),
   pushSubscribe: (b: PushSubscriptionJSON) => req<{ id: number }>("POST", "/api/v1/push/subscriptions", b),
   settings: () => get<Settings>("/api/v1/settings"),
-  putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
+  putSettings: (b: { theme?: string; timezone?: string; default_reminder_time?: string; delivery_channels?: string[]; digest_enabled?: boolean; digest_hour?: number; digest_channel?: string; ocr_enabled?: boolean; preferences?: Record<string, any> }) => req<Settings>("PUT", "/api/v1/settings", b),
   putConnector: (name: string, b: Record<string, any>) => req<Record<string, any>>("PUT", `/api/v1/settings/connectors/${name}`, b),
   testAI: () => req<{ ok: boolean }>("POST", "/api/v1/settings/test-ai"),
   ask: (question: string) => req<{ answer: string; cited_item_ids: number[]; context_item_ids: number[] }>("POST", "/api/v1/ai/ask", { question }),

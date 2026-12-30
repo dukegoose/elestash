@@ -53,7 +53,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Email**: forward or send messages from your linked addresses to a dedicated IMAP mailbox. Email attachments are saved as linked items.
 - **Telegram and Slack**: link each person's Telegram or Slack account with a one-time pairing code. Send messages or files to the Telegram bot or Slack app, or use the Slack **Stash in Elestash** message shortcut. Neither needs a public URL. See [Connectors](#connectors); connectors are off by default.
 - **iOS Shortcut and HTTP API**: save from the iPhone share sheet ([iOS Shortcut guide](docs/IOS_SHORTCUT.md)) or use the `POST /api/v1/capture` API (JSON or multipart). Interactive API docs are optional.
-- **Background processing**: saving returns immediately. Transcription, link previews, PDF text and embeddings run in a background queue, which resumes pending work after a restart.
+- **Background processing**: saving returns immediately. Transcription, link previews, PDF text, image text recognition, PDF previews and embeddings run in a background queue, which resumes pending work after a restart.
 
 ### Browser extension
 - **Save to Elestash**: a Manifest V3 extension for Chrome, Edge, Brave and Firefox on desktop. [Download the browser extension](https://github.com/dukegoose/elestash/releases) from GitHub Releases, then follow the [manual installation guide](docs/BROWSER_EXTENSION.md#install).
@@ -67,6 +67,8 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Filters**: filter by type, source, pinned items, archive, trash, pages, untagged items, or a custom date range. Put date phrases in queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
 - **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
 - **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
+- **Image text search (OCR)**: text in JPEG, PNG and WebP photos and screenshots is recognized on your server with Tesseract and becomes searchable. It appears under **Recognized text** in the item, never in your own note. On by default; each person can turn it off in Settings.
+- **PDF previews**: cards show a first-page preview above the PDF's file name, rendered locally. If a PDF cannot be rendered, the file row is shown as before.
 - **Documents and articles**: extracts text from PDFs and text files, and saves link previews and readable article text. Link previews can be turned off for the whole server.
 - **Update notice**: administrators see a small "update available" button beside the logo when a newer version is on GitHub. The server checks once a day by fetching one public version file; no data about you or your server is sent. Turn it off with `ELESTASH_UPDATE_CHECK=false`.
 - **Media viewer**: view images, play audio and video, read PDFs, and read transcripts or extracted text inside Elestash.
@@ -127,6 +129,7 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **curl** (optional): for the download and API examples below.
 - **For Portainer**: an existing Portainer environment; see [Portainer / unRaid](#portainer--unraid).
 - **To develop**: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 26 and ffmpeg.
+- **Source installs only**: `tesseract-ocr` and `tesseract-ocr-eng` (for example `apt install tesseract-ocr tesseract-ocr-eng`) for image text search. The Docker image includes them. If Tesseract is missing, Elestash still runs and items are saved without recognized text.
 
 ### Quick start with the prebuilt image
 
@@ -269,7 +272,7 @@ export ELESTASH_URL=http://localhost:27246
 export ELESTASH_TOKEN='replace-with-your-token'
 ```
 
-The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
+The capture API is `POST /api/v1/capture` (JSON or multipart); add `?sync=true` to wait for processing. With `sync=true`, existing extraction (transcripts, PDF text, link previews) stays synchronous, while image text recognition and PDF previews are still queued in the background. `GET /api/v1/media/{asset_id}/preview` returns a PDF's first-page JPEG preview with the same ownership checks as the media route; items list `has_preview`, `preview_url`, `ocr_status` and `ocr_text` per file. Successful captures return **201 Created**. The responses below are shortened; item IDs depend on your library.
 
 **Save a note**
 
@@ -391,6 +394,10 @@ Settings are environment variables with the `ELESTASH_` prefix, read from the en
 | `ELESTASH_WHISPER_MODEL` | `base` | faster-whisper model used for transcription. |
 | `ELESTASH_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Embedding model for semantic search. |
 | `ELESTASH_DISABLE_LINK_PREVIEWS` | `false` | Turn off link preview fetching. |
+| `ELESTASH_OCR` | `true` | Recognize text in images (Tesseract, runs on your server). `false` turns it off for everyone. Each user can also opt out in Settings. |
+| `ELESTASH_PDF_PREVIEWS` | `true` | Render a first-page preview of PDFs for cards. `false` turns it off. |
+| `ELESTASH_OCR_LANGS` | `eng` | Tesseract language codes, for example `eng+deu`. Only English data is bundled; other languages need their Tesseract language data installed. Unavailable languages are reported at startup. |
+| `ELESTASH_OCR_BACKFILL` | `true` | After an upgrade, recognize text and render previews for existing images and PDFs, newest first, one at a time. `false` processes only new uploads. |
 | `ELESTASH_COOKIE_SECURE` | `false` | Mark session cookies `Secure`. Set `true` once you serve Elestash over HTTPS. |
 | `ELESTASH_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges of your reverse proxy. Empty ignores forwarded headers completely. An invalid value stops startup. |
 | `ELESTASH_CLIENT_IP_HEADER` | `x-forwarded-for` | Header that carries the real client address: `x-forwarded-for` (read from the right, skipping trusted proxies) or `cf-connecting-ip`. Read only for requests from a trusted proxy. |

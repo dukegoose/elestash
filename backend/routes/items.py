@@ -339,7 +339,11 @@ def delete_item(iid: int, p: Principal = Depends(require("admin")), state: AppSt
 def restore_item(iid: int, p: Principal = Depends(require("admin")), state: AppState = Depends(get_state)):
     if not state.repo.restore(p.user_id, iid):
         raise HTTPException(404, "item not in trash")
-    return state.repo.get_item(p.user_id, iid)
+    item = state.repo.get_item(p.user_id, iid)
+    if state.worker:  # resume OCR / previews that were skipped while in Trash
+        for a in item["assets"]:
+            state.worker.submit_asset(a["id"])
+    return item
 
 
 @router.delete("/items/{iid}/permanent")
@@ -466,3 +470,13 @@ def get_media(asset_id: str, p: Principal = Depends(require("read")), state: App
     disp = "inline" if a["mime"].startswith(INLINE) else "attachment"
     return FileResponse(path, media_type=a["mime"], filename=a["original_name"], content_disposition_type=disp,
                         headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+
+@router.get("/media/{asset_id}/preview")
+def get_media_preview(asset_id: str, p: Principal = Depends(require("read")), state: AppState = Depends(get_state)):
+    a = state.repo.get_asset(p.user_id, asset_id) if re.fullmatch(r"[0-9a-f]{32}", asset_id) else None
+    name = a and state.repo.asset_proc(asset_id).get("preview_filename")
+    path = state.settings.preview_dir / name if name else None
+    if not path or not path.is_file() or state.settings.preview_dir.resolve() not in path.resolve().parents:
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})

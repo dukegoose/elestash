@@ -4,6 +4,11 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+### Image text search and PDF previews
+- **Image text search (OCR)**: text in JPEG, PNG and WebP images is recognized locally with Tesseract and added to search. The item drawer shows it in a collapsed **Recognized text** section; your own note is unchanged. Existing images are processed in the background, newest first (disable with `ELESTASH_OCR_BACKFILL=false`). Settings → **Recognize text in images** (on by default) stops new recognition and backfill for your account; text already recognized stays searchable unless the item is deleted. Server switches: `ELESTASH_OCR`, `ELESTASH_OCR_LANGS`.
+- **PDF first-page previews**: cards show a page-1 preview above the file name, rendered locally with pypdfium2. Turn off with `ELESTASH_PDF_PREVIEWS=false`. API: `GET /api/v1/media/{asset_id}/preview`. With `sync=true`, OCR and previews are still queued asynchronously.
+- Upgrading runs a schema migration (version 14). Previews are deleted when an item is permanently deleted or the account is removed. The Docker image now includes Tesseract.
+
 ### Data ownership and account safety
 - **Full library export**: Settings → Your data downloads one ZIP with `library.json`, a Markdown file per item, and the original files; optionally includes Trash. Needs your password (and two-factor code). API: `POST /api/v1/export`, then `GET /api/v1/export/{id}` (single use, expires after 10 minutes).
 - **Sign out everywhere**: ends all web sessions, optionally also revokes API tokens, extensions and push subscriptions. Email, Telegram and Slack saving connections are unaffected. API: `POST /api/v1/auth/logout-all`.

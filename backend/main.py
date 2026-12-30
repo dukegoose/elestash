@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import __version__, security
+from . import __version__, media, security
 from .config import Settings
 from .connectors.imap_intake import ImapConnector
 from .connectors.slack_bot import SlackConnector
@@ -49,6 +49,7 @@ def create_app(settings_: Settings | None = None, embedder=None, transcriber=Non
                      transcriber=transcriber or Transcriber(cfg.whisper_model, cfg.model_dir / "whisper"),
                      fernet=security.make_fernet(cfg.secret_key))
     state.worker = None
+    state.ocr_ready = cfg.ocr and media.check_ocr(cfg.ocr_langs)  # raises on a missing language
     export.clean_exports_dir(cfg)
     if state.repo.user_count() == 0:  # existing installs get no code
         if cfg.setup_code:

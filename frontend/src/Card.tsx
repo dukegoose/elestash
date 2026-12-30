@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronDown, FileText, Hourglass, Link2, Link as LinkIcon, Lock, Mic, MoreHorizontal, Pin, Plus, RotateCcw, Trash2, Video, X } from "lucide-react";
-import { api, type Item, type Tag } from "./api";
+import { api, type Asset, type Item, type Tag } from "./api";
 import { Lightbox, useToast } from "./ui";
 import { colorStyle } from "./Layouts";
 import { ago, bytes, errMsg, exact, getUserTz, host, when } from "./util";
@@ -38,6 +38,14 @@ export function StatusBadge({ item }: { item: Item }) {
   return media ? <span className="pill text-[#34C759]">Ready</span> : null;
 }
 
+/** Page-1 preview above the PDF filename row; hides itself if the image fails to load. */
+function PdfPreview({ a }: { a: Asset }) {
+  const [bad, setBad] = useState(false);
+  if (!a.has_preview || !a.preview_url || bad) return null;
+  return <img src={a.preview_url} alt={`First page of ${a.filename}`} loading="lazy" onError={() => setBad(true)}
+    className="max-h-72 w-full rounded-xl border border-line bg-white object-cover object-top" />;
+}
+
 export function Media({ item, full }: { item: Item; full?: boolean }) {
   const [box, setBox] = useState<number | null>(null);
   if (!item.assets.length) return null;
@@ -70,9 +78,12 @@ export function Media({ item, full }: { item: Item; full?: boolean }) {
           ) : a.mime === "application/pdf" && full ? (
             <PdfViewer key={a.id} url={a.url} />
           ) : (
-            <a key={a.id} href={a.url} download={a.filename} onClick={(e) => e.stopPropagation()} className="flex items-center gap-2.5 rounded-xl bg-sunk p-3 text-sm">
+            <div key={a.id} className="flex flex-col gap-2">
+              {a.mime === "application/pdf" && <PdfPreview a={a} />}
+            <a href={a.url} download={a.filename} onClick={(e) => e.stopPropagation()} className="flex items-center gap-2.5 rounded-xl bg-sunk p-3 text-sm">
               <FileText size={18} className="shrink-0 text-mute" /><span className="min-w-0 truncate">{a.filename}</span><span className="tnum ml-auto shrink-0 text-xs text-mute">{bytes(a.size)}</span>
             </a>
+            </div>
           ))}
       </div>
       {box !== null && <Lightbox item={item} start={box} onClose={() => setBox(null)} />}

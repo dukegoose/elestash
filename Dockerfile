@@ -11,13 +11,14 @@ RUN npm run build
 FROM python:3.14-slim
 LABEL org.opencontainers.image.source="https://github.com/dukegoose/elestash"
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH="/app/.venv/bin:$PATH" \
     ELESTASH_DATA_DIR=/data ELESTASH_HOST=0.0.0.0 ELESTASH_PORT=27246 PYTHONUNBUFFERED=1
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY backend ./backend
+COPY THIRD_PARTY_NOTICES.md ./
 COPY --from=web /web/dist ./frontend/dist
 RUN useradd --system --uid 1000 --create-home elestash && mkdir /data && chown elestash:elestash /data
 USER elestash

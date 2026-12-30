@@ -209,7 +209,7 @@ def test_bulk_undo_of_archive_keeps_passed_expiry(client, state):
 def test_migrates_populated_v11_and_fresh_v12(tmp_path):
     p = tmp_path / "v11.db"
     r = Repo(p)
-    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 14
     assert r.conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_items_expires_at'").fetchone()
     uid = r.create_user("u", "h")
     iid = r.create_item(uid, title="keep", expires_at=iso(days=3))
@@ -224,5 +224,5 @@ def test_migrates_populated_v11_and_fresh_v12(tmp_path):
     assert r.conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_items_expires_at'").fetchone()
     r.close()
     r = Repo(p)  # re-run is a no-op
-    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert r.conn.execute("PRAGMA user_version").fetchone()[0] == 14
     assert len(list(tmp_path.glob("v11.db.pre-v12-*.bak"))) == 1

@@ -8,7 +8,7 @@ requires-python = ">=3.13"
 dependencies = [
   "fastapi", "uvicorn[standard]", "python-multipart", "pydantic-settings",
   "argon2-cffi", "cryptography", "httpx", "beautifulsoup4", "lxml", "trafilatura",
-  "pypdf", "Pillow", "numpy", "fastembed", "faster-whisper", "yt-dlp",
+  "pypdf", "pypdfium2", "Pillow", "numpy", "fastembed", "faster-whisper", "yt-dlp",
   "websockets",  # Slack Socket Mode (already pulled in by uvicorn[standard])
 ]
 

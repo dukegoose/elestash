@@ -24,6 +24,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
+      - name: Install Tesseract OCR
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
       - run: uv sync --frozen
       - run: uv run pytest -q  # tests use fake embedder/transcriber: no model downloads
       - uses: actions/setup-node@v4
