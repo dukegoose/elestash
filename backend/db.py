@@ -1101,6 +1101,36 @@ class Repo:
             return []
         return [r["id"] for r in rows]
 
+    def _bool_sql(self, node) -> tuple[str, list]:
+        k = node[0]
+        if k == "word":  # keyword match via FTS5; tokens are \w+ only so user text cannot add FTS syntax
+            return "i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)", [" ".join(f'"{t}"*' for t in node[1])]
+        if k == "phrase":  # exact, case-insensitive substring of any searched text field (shortcut: lower() is ASCII-only)
+            fold = lambda c: f"replace(replace(lower(coalesce({c},'')),char(10),' '),char(13),' ')"
+            cols = [fold(c) for c in ("i.title", "i.body", "i.content")]
+            sql = " OR ".join(f"instr({c},?)>0" for c in cols) + (
+                " OR EXISTS(SELECT 1 FROM checklist_items c WHERE c.item_id=i.id AND instr(" + fold("c.text") + ",?)>0)")
+            return f"({sql})", [node[1]] * 4
+        if k == "tag":
+            n = node[1]
+            return ("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.user_id=i.user_id "
+                    "AND (t.name=? OR substr(t.name,1,?)=?))"), [n, len(n) + 1, n + "/"]
+        if k == "not":
+            s, p = self._bool_sql(node[1])
+            return f"NOT ({s})", p
+        parts = [self._bool_sql(c) for c in node[1]]
+        return "(" + (" AND " if k == "and" else " OR ").join(s for s, _ in parts) + ")", [x for _, p in parts for x in p]
+
+    def bool_ids(self, uid, tree, f: dict, limit=1000) -> list[int]:
+        """Ids (newest first) of the user's stashes satisfying a parsed boolean expression and the normal filters."""
+        w, p = self._filter(uid, f)
+        s, ep = self._bool_sql(tree)
+        try:
+            rows = self.q(f"SELECT i.id FROM items i WHERE {w} AND {s} ORDER BY i.created_at DESC, i.id DESC LIMIT ?", *p, *ep, limit)
+        except sqlite3.OperationalError:
+            return []
+        return [r["id"] for r in rows]
+
     def _emb_drop(self, uid):
         with self._emb_lock:
             self._emb_cache.pop(uid, None)
