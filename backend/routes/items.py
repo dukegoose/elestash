@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import security, search
-from ..db import expiry_utc, extract_hashtags
+from ..db import HASHTAG_RE, expiry_utc, extract_hashtags
 from ..deps import Principal, get_state, require
 from ..service import AppState, capture_item, ignore_suggestion, parse_checklist, suggestions, sync_auto_tags
 
@@ -198,8 +198,14 @@ def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(defa
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
     tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
+    tree = search.parse_boolean(q)  # quotes / AND OR NOT / -x: hashtags are handled inside the expression
+    typed = [] if tree else extract_hashtags(q)  # "#finance" in the search box is an exact tag filter, not a fuzzy word match
+    if typed:
+        q = HASHTAG_RE.sub(" ", q)
     f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
              trash=trash, kind=kind, source=source, page=page, linked_to=linked_to)
+    if typed:
+        f["required_tags"] = typed[:20]
     if start or end:  # explicit range wins over a date phrase
         try:
             f["start"], f["end"] = search.parse_date_bounds(start, end, tz=user_tz(state, p.user_id))
@@ -210,8 +216,11 @@ def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(defa
         if not rng:
             raise HTTPException(422, f"unknown date phrase '{phrase}'")
         f["start"], f["end"] = rng
+    if tree:
+        ids = search.boolean_search(state.repo, state.embedder, p.user_id, tree, f, limit, offset)
+        return {"items": state.repo.items_by_ids(p.user_id, ids)}
     if q.strip():
-        ids = search.hybrid_search(state.repo, state.embedder, p.user_id, q, f, limit, offset)
+        ids = search.hybrid_search(state.repo, state.embedder, p.user_id, q, f, limit, offset, semantic=not typed, strict=True)
         return {"items": state.repo.items_by_ids(p.user_id, ids)}
     return {"items": state.repo.list_items(p.user_id, f, limit, offset)}
 

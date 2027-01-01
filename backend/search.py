@@ -1,4 +1,5 @@
-"""Hybrid search: FTS5 (BM25) + local ONNX embeddings (cosine) fused with Reciprocal Rank Fusion."""
+"""Hybrid search: FTS5 (BM25) + local ONNX embeddings (cosine) fused with Reciprocal Rank Fusion.
+Keyword hits are the filter; meaning-only hits appear just when no keyword matches and the similarity is high."""
 import re
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -6,7 +7,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 
-SEMANTIC_MIN_SIM = 0.45  # shortcut: fixed cutoff tuned for bge-small; revisit if the model changes
+from .db import HASHTAG_RE, extract_hashtags
+
+# Measured on bge-small: unrelated notes score 0.42-0.66 against any query, true meaning matches 0.70+.
+# shortcut: fixed cutoffs tuned for bge-small; revisit if the model changes.
+SEMANTIC_MIN_SIM = 0.45  # AI assistant retrieval keeps the broader set of related notes
+STRICT_SEMANTIC_MIN_SIM = 0.65
+SEMANTIC_TOP_MARGIN = 0.03  # a meaning-only hit must also be this close to the best match
 
 
 class Embedder:
@@ -42,6 +49,139 @@ def fts_match(q: str) -> str:
     return " OR ".join(f'"{t}"*' for t in toks)
 
 
+# ---------- boolean / phrase queries ----------
+# Grammar: OR < AND (or just a space) < NOT / -x < ( ... ). Nodes: ("word", [tokens]) ("phrase", text) ("tag", name)
+# ("and"|"or", [nodes]) ("not", node). Returns None when the query uses no quote/operator (plain search, unchanged).
+_TOKEN_RE = re.compile(r'"([^"]*)"|([()])|([^\s()"]+)')
+MAX_TERMS, MAX_DEPTH = 32, 8
+
+
+def _lex(q: str) -> list[tuple[str, str]]:
+    q = q[:400]
+    out, n = [], 0
+    for m in _TOKEN_RE.finditer(q):
+        if m.group(1) is not None:
+            t = " ".join(m.group(1).split()).lower()
+            if t:
+                out.append(("phrase", t))
+        elif m.group(2):
+            out.append((m.group(2), m.group(2)))
+        else:
+            w = m.group(3)
+            if w in ("AND", "OR", "NOT"):
+                out.append((w, w))
+                continue
+            if w == "-" and q[m.end():m.end() + 1] == '"':  # -"exact phrase"
+                out.append(("NOT", "-"))
+                continue
+            neg = w.startswith("-") and len(w) > 1
+            if neg:
+                out.append(("NOT", "-"))
+                w = w[1:]
+            if w.startswith("#") and (tg := extract_hashtags(w)) and HASHTAG_RE.fullmatch(w):
+                out.append(("tag", tg[0]))
+            elif toks := re.findall(r"\w+", w):
+                out.append(("word", toks))
+            elif neg:
+                out.pop()  # "-" followed by punctuation only: nothing to negate
+        n += 1
+        if n >= MAX_TERMS:
+            break
+    return out
+
+
+def parse_boolean(q: str):
+    """Parse a quoted/operator query into an expression tree, or None for a plain query (or one with nothing usable)."""
+    toks = _lex(q)
+    if not any(k in ("phrase", "AND", "OR", "NOT") for k, _ in toks):
+        return None
+    pos = 0
+
+    def peek():
+        return toks[pos][0] if pos < len(toks) else None
+
+    def atom(depth):
+        nonlocal pos
+        while peek() == ")":  # stray close paren
+            pos += 1
+        k = peek()
+        if k == "NOT":
+            pos += 1
+            x = atom(depth)
+            return ("not", x) if x else None
+        if k == "(":
+            pos += 1
+            x = expr(depth + 1) if depth < MAX_DEPTH else None
+            if peek() == ")":
+                pos += 1
+            return x
+        if k in ("word", "phrase", "tag"):
+            pos += 1
+            return (k, toks[pos - 1][1])
+        return None
+
+    def conj(depth):
+        nonlocal pos
+        parts = []
+        while True:
+            if peek() == "AND":
+                pos += 1
+                continue
+            if peek() in (None, "OR", ")"):
+                break
+            before = pos
+            x = atom(depth)
+            if x:
+                parts.append(x)
+            elif pos == before:
+                pos += 1  # never stall on a token that yields nothing
+        return parts[0] if len(parts) == 1 else ("and", parts) if parts else None
+
+    def expr(depth):
+        nonlocal pos
+        parts = []
+        while True:
+            x = conj(depth)
+            if x:
+                parts.append(x)
+            if peek() == "OR":
+                pos += 1
+            else:
+                break
+        return parts[0] if len(parts) == 1 else ("or", parts) if parts else None
+
+    tree = None
+    while pos < len(toks):
+        x = expr(0)
+        tree = x if tree is None else ("and", [tree, x]) if x else tree
+        pos += 1 if pos < len(toks) else 0  # skip an unmatched ")"
+    return tree
+
+
+def positive_text(node) -> str:
+    """Words and phrases not under a NOT, for ranking only."""
+    k = node[0]
+    if k == "word":
+        return " ".join(node[1])
+    if k == "phrase":
+        return node[1]
+    if k in ("and", "or"):
+        return " ".join(positive_text(c) for c in node[1])
+    return ""
+
+
+def boolean_search(repo, embedder, uid: int, tree, filters: dict, limit=50, offset=0) -> list[int]:
+    """Every result satisfies the expression (SQL filter); keyword rank and meaning only order those stashes."""
+    allowed = repo.bool_ids(uid, tree, filters)
+    if not allowed:
+        return []
+    pos_q, keep = positive_text(tree).strip(), set(allowed)
+    lex = [i for i in (repo.fts_ids(uid, fts_match(pos_q), filters, 1000) if fts_match(pos_q) else []) if i in keep]
+    lex += [i for i in allowed if i not in set(lex)]
+    sem = _semantic(repo, embedder, uid, pos_q, filters, True, keep) if pos_q else []
+    return rrf([lex, sem])[offset:offset + limit]
+
+
 def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
     score: dict[int, float] = {}
     for r in rankings:
@@ -50,22 +190,31 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
     return sorted(score, key=lambda i: -score[i])
 
 
-def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0) -> list[int]:
-    lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
-    sem: list[int] = []
-    q = q[:500]
+def _semantic(repo, embedder, uid, q, filters, strict, allowed=None) -> list[int]:
     try:
         ids, mat = repo.embedding_matrix(uid, filters)
-        if ids:
-            qv = embedder.embed_query(q)
-            if mat.shape[1] != len(qv):
-                ids, mat = repo.embedding_matrix(uid, filters, len(qv))
-        if ids:
-            sims = mat @ qv
-            order = np.argsort(-sims)[:50]
-            sem = [ids[i] for i in order if sims[i] >= SEMANTIC_MIN_SIM]
+        if not ids:
+            return []
+        qv = embedder.embed_query(q[:500])
+        if mat.shape[1] != len(qv):
+            ids, mat = repo.embedding_matrix(uid, filters, len(qv))
+        if not ids:
+            return []
+        sims = mat @ qv
+        order = [i for i in np.argsort(-sims) if allowed is None or ids[i] in allowed][:50]
+        if not order:
+            return []
+        cut = max(STRICT_SEMANTIC_MIN_SIM, sims[order[0]] - SEMANTIC_TOP_MARGIN) if strict else SEMANTIC_MIN_SIM
+        return [ids[i] for i in order if sims[i] >= cut]
     except Exception:  # embedding model unavailable (offline first run): degrade to keyword-only
-        sem = []
+        return []
+
+
+def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0, semantic=True, strict=False) -> list[int]:
+    lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
+    sem = _semantic(repo, embedder, uid, q, filters, strict) if semantic else []
+    if strict and lex:  # a keyword match is a filter: meaning only re-ranks those notes, it never adds unrelated ones
+        sem = [i for i in sem if i in set(lex)]
     return rrf([lex, sem])[offset:offset + limit]
 
 
@@ -121,8 +270,9 @@ def parse_date_bounds(start: str | None, end: str | None, tz: str = "UTC") -> tu
 
 def extract_date_phrase(query: str) -> tuple[str, str | None]:
     """Strip a trailing/embedded date phrase from a query: 'invoices last 7 days' -> ('invoices', 'last 7 days')."""
+    masked = re.sub(r'"[^"]*"', lambda m: "_" * len(m.group()), query)  # a date phrase inside quotes is literal text
     for ph in PHRASES:
-        m = re.search(rf"\b{ph}\b", query, re.I)
+        m = re.search(rf"\b{ph}\b", masked, re.I)
         if m:
             return (query[:m.start()] + query[m.end():]).strip(), ph
     return query, None

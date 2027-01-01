@@ -9,9 +9,9 @@
 
 Elestash is a self-hosted app that lets individuals, households and small teams save and search their notes, links, files and messages in one private library.
 
-[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.4-596852.svg)](#changelog)
+[![Build status](https://github.com/dukegoose/elestash/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/dukegoose/elestash/actions/workflows/image.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-596852.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.6.5-596852.svg)](#changelog)
 
-**Current version:** `0.6.4` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
+**Current version:** `0.6.5` (pre-1.0) · **Browser extension:** `0.10.1` · [What's new](#changelog)
 
 ![Elestash feed in the light theme](docs/screenshots/feed-light.png)
 
@@ -65,7 +65,8 @@ Save notes, checklists, links, photos, voice, video, PDFs, email and chat messag
 - **Limited connection**: pair with a one-time code from **Settings → Browser extension**, or use a limited API token. The same section has **Download extension** and **Install steps** links. The extension can save items and read tag names, but cannot read your library. See the [browser extension guide](docs/BROWSER_EXTENSION.md) and its [privacy policy](docs/PRIVACY.md). For access from outside your home network, see [remote access](docs/REMOTE_ACCESS.md): Tailscale, a reverse proxy, or Cloudflare Access, where the extension can send optional HTTPS-only remote access headers (such as a Cloudflare Access service token).
 
 ### Search and content processing
-- **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. If the embedding model is unavailable, keyword search still works.
+- **Hybrid search**: combines keyword search (SQLite FTS5) and search by meaning with local ONNX embeddings (`BAAI/bge-small-en-v1.5`), fused with Reciprocal Rank Fusion. Notes that contain your words are the only ones listed (meaning re-ranks them); a note with no shared words is shown only when nothing matches by keyword and it is a very close match. `#tag` in the search box filters by that tag. If the embedding model is unavailable, keyword search still works.
+- **Exact phrases and operators**: put words in quotes for an exact phrase (`"hay delivery"`, case-insensitive), and use `AND`, `OR` and `NOT` (uppercase) or a `-` prefix to leave something out (`invoice -paid`, `-#finance`). A space between words means AND once a search uses quotes or operators. Use `#tags` in the same way (`#finance OR #barn`) and parentheses to group (`(hay OR straw) -#finance`). Every result must satisfy the expression (meaning only re-orders), a search made only of `NOT` terms lists the notes that do not match, and date, pinned, tag, archive and Trash filters still apply. Lowercase `and`, `or` and `not` are ordinary words, a search with no quotes or operators works as before, and a dangling operator or unbalanced quote is ignored. The **?** button beside the search box lists the syntax. Phrase matching ignores letter case for English letters only.
 - **Filters**: filter by type, source, pinned items, archive, trash, pages, untagged items, or a custom date range. Put date phrases in queries: `today`, `yesterday`, `this week`, `last 7 days`, `this month`, `last 30 days`.
 - **Transcription**: faster-whisper transcribes uploaded audio and video on your server.
 - **Video links**: for YouTube, TikTok, Instagram and Vimeo, Elestash uses captions first, then uses yt-dlp to get the audio and transcribes it with Whisper. If neither works, it keeps the URL and adds `#needs-media`.
@@ -192,7 +193,7 @@ curl -s http://localhost:27246/health
 Expected output (shortened):
 
 ```json
-{"status": "ok", "version": "0.6.4", "extension_api_version": 1}
+{"status": "ok", "version": "0.6.5", "extension_api_version": 1}
 ```
 
 Data lives in the `elestash_data` Docker volume. To publish on a different host port, set `ELESTASH_HOST_PORT` in a file named `.env` next to the Compose file, or add it as an environment variable in Portainer.
@@ -608,6 +609,11 @@ Use `npm run dev` in `frontend/` for the Vite dev server. Tests use a fake embed
 Layout: `backend/` is the FastAPI app (`db.py` is the repository layer), `frontend/` is the React + Vite + Tailwind PWA, `extension/` is the browser extension, `tests/` is the pytest suite, and `docs/` holds the guides. `Dockerfile`, `docker-compose.yml` (build from source), `docker-compose.install.yml` (prebuilt image, copy-paste) and `portainer-stack.yml` (unRaid/Portainer) cover deployment.
 
 ## Changelog
+
+### 0.6.5 - 2027-01-01
+
+- **Fix: search showed notes that did not match:** A search for a word or a `#tag` now shows only matching notes, ranked best first. See [Search and content processing](#search-and-content-processing).
+- **Exact phrases and operators:** Put words in quotes to find an exact phrase, and combine terms with `AND`, `OR` and `NOT`. Select the **?** button beside the search box for the search rules. See [Search and content processing](#search-and-content-processing).
 
 ### 0.6.4 - 2026-12-30
 

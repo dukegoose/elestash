@@ -149,3 +149,183 @@ def test_range_isolated_between_users(client, app, cap, state):
     for c, want in ((client, "alice secret invoice"), (bob, "bob invoice")):
         assert _bodies(c, "start=2026-12-01&end=2026-12-31") == [want]
         assert _bodies(c, "q=invoice&start=2026-12-01&end=2026-12-31") == [want]
+
+
+def test_search_hides_unrelated_notes(client, cap):
+    """Regression: a query used to return every note (low semantic cutoff merged unrelated ones in)."""
+    a, b = cap("Quarterly invoice from the plumber #finance"), cap("Invoice reminder #finance")
+    for t in ("Banana bread recipe #cooking", "Dentist appointment Thursday", "Wifi password on the fridge"):
+        cap(t)
+    ids = lambda qs: sorted(i["id"] for i in client.get("/api/v1/items?" + qs).json()["items"])
+    assert ids("q=invoice") == sorted([a["id"], b["id"]])
+    assert ids("q=zzzunmatched") == []  # empty result, not the full list
+    assert len(ids("q=")) == 5  # clearing the search restores everything
+
+
+def test_hashtag_search_is_exact_tag_filter(client, cap):
+    a = cap("pay plumber #finance")
+    cap("money is a word here but not a tag")
+    cap("Banana bread #cooking")
+    ids = lambda qs: [i["id"] for i in client.get("/api/v1/items?" + qs).json()["items"]]
+    assert ids("q=%23finance") == [a["id"]]
+    assert ids("q=%23finance&tag=finance") == [a["id"]]
+    assert ids("q=%23finance plumber") == [a["id"]]
+    assert ids("q=%23cooking plumber") == []  # typed tag AND word
+    assert ids("q=%23nosuchtag") == []
+    assert ids("tags=finance") == [a["id"]]  # hashtag filter alone
+
+
+def test_search_keeps_pinned_and_date_filters(client, cap, state):
+    a, b = cap("invoice one"), cap("invoice two")
+    client.patch(f"/api/v1/items/{a['id']}", json={"pinned": True})
+    state.repo.x("UPDATE items SET created_at='2020-01-01T00:00:00+00:00' WHERE id=?", b["id"])
+    assert [i["id"] for i in client.get("/api/v1/items?q=invoice&pinned=true").json()["items"]] == [a["id"]]
+    assert [i["id"] for i in client.get("/api/v1/items?q=invoice&date=today").json()["items"]] == [a["id"]]
+
+
+def test_typed_hashtag_preserves_selected_tag_filter(client, cap):
+    a = cap("work note #finance #health")
+    b = cap("travel note #finance #travel")
+    cap("other note #finance #cooking")
+    cap("unrelated entry #health")
+    from urllib.parse import urlencode
+
+    ids = lambda **p: sorted(i["id"] for i in client.get("/api/v1/items?" + urlencode(p, doseq=True)).json()["items"])
+    assert ids(q="#finance", tags=["health", "travel"], match="any") == sorted([a["id"], b["id"]])
+    assert ids(q="#finance", tags=["health", "travel"], match="all") == []
+    assert ids(q="#finance #health") == [a["id"]]
+
+
+# ---------- boolean / phrase search ----------
+P = search.parse_boolean
+
+
+def test_parse_plain_is_none():
+    for q in ["invoice", "hay delivery", "and or not", "#finance", "well-known (x)", "a - b", "", "   ", 'unbalanced "quote', '""']:
+        assert P(q) is None
+
+
+def test_parse_operators():
+    assert P('"hay delivery"') == ("phrase", "hay delivery")
+    assert P("a b AND c") == ("and", [("word", ["a"]), ("word", ["b"]), ("word", ["c"])])
+    assert P("a OR b c") == ("or", [("word", ["a"]), ("and", [("word", ["b"]), ("word", ["c"])])])
+    assert P("a NOT b") == ("and", [("word", ["a"]), ("not", ("word", ["b"]))])
+    assert P("a -b") == P("a NOT b")
+    assert P("-#finance") == ("not", ("tag", "finance"))
+    assert P("#finance OR #barn") == ("or", [("tag", "finance"), ("tag", "barn")])
+    assert P("(a OR b) c") == ("and", [("or", [("word", ["a"]), ("word", ["b"])]), ("word", ["c"])])
+    assert P('-"a  b"') == ("not", ("phrase", "a b"))
+    assert P("a and b OR c") == ("or", [("and", [("word", ["a"]), ("word", ["and"]), ("word", ["b"])]), ("word", ["c"])])  # lowercase = words
+
+
+@pytest.mark.parametrize("q", ['""', "AND", "a AND", "OR a", "a OR OR b", "a NOT", "NOT", "-", "((a", "a))", ")(", 'a "b', '"', "a AND OR b", "(" * 500 + "a AND b", '"" a'])
+def test_parse_odd_never_raises(q):
+    P(q)
+
+
+def test_parse_dangling_operators_ignored():
+    assert P("a AND") == ("word", ["a"])
+    assert P("OR a") == ("word", ["a"])
+    assert P('"" a OR') == ("word", ["a"])
+    assert P("((a OR b") == ("or", [("word", ["a"]), ("word", ["b"])])
+
+
+def test_date_phrase_in_quotes_kept():
+    assert search.extract_date_phrase('"last 7 days" report') == ('"last 7 days" report', None)
+    assert search.extract_date_phrase('"hay" invoices today') == ('"hay" invoices', "today")
+    assert search.extract_date_phrase("invoices last 7 days") == ("invoices", "last 7 days")
+
+
+def _ids(client, q, extra=""):
+    from urllib.parse import quote
+    r = client.get(f"/api/v1/items?q={quote(q)}&{extra}")  # params= would replace the filter query string
+    assert r.status_code == 200, r.text
+    return [i["id"] for i in r.json()["items"]]
+
+
+@pytest.fixture
+def corpus(cap):
+    d = {
+        "hay": cap("Hay delivery on Friday #barn"),
+        "hay2": cap("Delivery of hay is late #barn"),
+        "inv": cap("Invoice for hay delivery #finance"),
+        "inv2": cap("Invoice from plumber #finance"),
+        "bread": cap("Banana bread recipe"),
+    }
+    return d
+
+
+def test_api_phrase_and_or_not(client, corpus):
+    c = corpus
+    assert set(_ids(client, '"hay delivery"')) == {c["hay"]["id"], c["inv"]["id"]}
+    assert set(_ids(client, '"HAY   DELIVERY"')) == {c["hay"]["id"], c["inv"]["id"]}  # case + whitespace
+    assert set(_ids(client, "hay AND delivery")) == {c["hay"]["id"], c["hay2"]["id"], c["inv"]["id"]}
+    assert set(_ids(client, "plumber OR banana")) == {c["inv2"]["id"], c["bread"]["id"]}
+    assert set(_ids(client, "invoice NOT plumber")) == {c["inv"]["id"]}
+    assert set(_ids(client, "invoice -plumber")) == {c["inv"]["id"]}
+    assert set(_ids(client, '"hay delivery" -invoice')) == {c["hay"]["id"]}
+    assert set(_ids(client, "(plumber OR banana) AND NOT bread")) == {c["inv2"]["id"]}
+    assert set(_ids(client, "hay NOT (invoice OR late)")) == {c["hay"]["id"]}
+
+
+def test_api_not_only_lists_non_matching(client, corpus):
+    c = corpus
+    assert set(_ids(client, "-invoice")) == {c["hay"]["id"], c["hay2"]["id"], c["bread"]["id"]}
+    assert set(_ids(client, "NOT invoice")) == set(_ids(client, "-invoice"))
+
+
+def test_api_hashtags_in_expressions(client, corpus):
+    c = corpus
+    assert set(_ids(client, "#finance OR #barn")) == {c["hay"]["id"], c["hay2"]["id"], c["inv"]["id"], c["inv2"]["id"]}
+    assert set(_ids(client, "invoice -#finance")) == set()
+    assert set(_ids(client, "hay -#finance")) == {c["hay"]["id"], c["hay2"]["id"]}
+    assert set(_ids(client, "-#finance -#barn")) == {c["bread"]["id"]}
+    assert set(_ids(client, '"hay delivery" #finance')) == {c["inv"]["id"]}
+
+
+def test_api_boolean_with_filters(client, corpus):
+    c = corpus
+    client.patch(f"/api/v1/items/{c['hay']['id']}", json={"pinned": True})
+    assert _ids(client, "hay OR plumber", "pinned=true") == [c["hay"]["id"]]
+    assert set(_ids(client, "hay OR plumber", "tag=finance")) == {c["inv"]["id"], c["inv2"]["id"]}
+    client.delete(f"/api/v1/items/{c['hay2']['id']}")
+    assert c["hay2"]["id"] not in _ids(client, "hay OR late")
+    assert _ids(client, "hay OR late", "trash=true") == [c["hay2"]["id"]]
+    client.post("/api/v1/items/bulk", json={"ids": [c["bread"]["id"]], "action": "archive"})
+    assert _ids(client, "banana OR bread") == []
+    assert _ids(client, "banana OR bread", "archived=true") == [c["bread"]["id"]]
+    assert _ids(client, "hay OR plumber", "start=2000-01-01&end=2000-01-02") == []
+    assert c["hay"]["id"] in _ids(client, "hay OR plumber", "start=2000-01-01&end=2100-01-01")
+    assert _ids(client, '"hay delivery" today')  # date phrase outside quotes still applies
+    assert _ids(client, '"last 7 days"') == []  # inside quotes it is literal text, not a date filter
+
+
+def test_api_fields_and_odd_queries(client, cap):
+    f = client.post("/api/v1/capture?sync=true", files={"file": ("n.txt", b"zyxwvu secret manual", "text/plain")}).json()
+    c = cap("- buy gizmoblast now\n- other")
+    assert _ids(client, '"secret manual"') == [f["id"]]
+    assert _ids(client, '"gizmoblast now"') == [c["id"]]
+    for q in ['""', "AND", "OR", "NOT", "-", 'a AND', '"unbalanced', "((", "))", '") OR ("', "'; DROP TABLE items; --", 'x NEAR/2 y', 'col:"x" OR *', "-" * 50, "(" * 400]:
+        assert client.get("/api/v1/items", params={"q": q}).status_code == 200
+
+
+def test_api_plain_searches_unchanged(client, corpus):
+    c = corpus
+    assert set(_ids(client, "hay delivery")) == {c["hay"]["id"], c["hay2"]["id"], c["inv"]["id"]}  # words still OR-ed, strict filter
+    assert set(_ids(client, "plumber banana")) == {c["inv2"]["id"], c["bread"]["id"]}
+    assert set(_ids(client, "hay #barn")) == {c["hay"]["id"], c["hay2"]["id"]}  # typed tag = exact required tag
+    assert set(_ids(client, "#finance")) == {c["inv"]["id"], c["inv2"]["id"]}
+    assert set(_ids(client, "invoice today")) == {c["inv"]["id"], c["inv2"]["id"]}  # date phrase stripped, created today
+    assert set(_ids(client, "hay and delivery")) == {c["hay"]["id"], c["hay2"]["id"], c["inv"]["id"]}  # lowercase and = word
+
+
+def test_boolean_is_strict_with_embeddings(client, corpus, state):
+    class Near:  # every stash looks similar to the query: meaning must still not add failing stashes
+        ready = True
+        def embed(self, t): return __import__("numpy").ones((len(t), 4), dtype="float32") / 2
+        def embed_query(self, q): return __import__("numpy").ones(4, dtype="float32") / 2
+    state.embedder = Near()
+    state.repo._emb_drop(1)
+    c = corpus
+    assert set(_ids(client, '"hay delivery" -invoice')) == {c["hay"]["id"]}
+    assert set(_ids(client, "banana AND zzznomatch")) == set()
