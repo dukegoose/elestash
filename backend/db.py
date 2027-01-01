@@ -1029,6 +1029,10 @@ class Repo:
             if f.get(k) is not None:
                 w.append(f"i.{k}=?")
                 p.append(int(f[k]))
+        for n in f.get("required_tags") or []:
+            w.append("EXISTS(SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id AND t.user_id=i.user_id "
+                     "AND (t.name=? OR substr(t.name,1,?)=?))")
+            p += [n, len(n) + 1, n + "/"]
         for k in ("kind", "source"):
             if f.get(k):
                 w.append(f"i.{k}=?")

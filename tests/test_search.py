@@ -149,3 +149,48 @@ def test_range_isolated_between_users(client, app, cap, state):
     for c, want in ((client, "alice secret invoice"), (bob, "bob invoice")):
         assert _bodies(c, "start=2026-12-01&end=2026-12-31") == [want]
         assert _bodies(c, "q=invoice&start=2026-12-01&end=2026-12-31") == [want]
+
+
+def test_search_hides_unrelated_notes(client, cap):
+    """Regression: a query used to return every note (low semantic cutoff merged unrelated ones in)."""
+    a, b = cap("Quarterly invoice from the plumber #finance"), cap("Invoice reminder #finance")
+    for t in ("Banana bread recipe #cooking", "Dentist appointment Thursday", "Wifi password on the fridge"):
+        cap(t)
+    ids = lambda qs: sorted(i["id"] for i in client.get("/api/v1/items?" + qs).json()["items"])
+    assert ids("q=invoice") == sorted([a["id"], b["id"]])
+    assert ids("q=zzzunmatched") == []  # empty result, not the full list
+    assert len(ids("q=")) == 5  # clearing the search restores everything
+
+
+def test_hashtag_search_is_exact_tag_filter(client, cap):
+    a = cap("pay plumber #finance")
+    cap("money is a word here but not a tag")
+    cap("Banana bread #cooking")
+    ids = lambda qs: [i["id"] for i in client.get("/api/v1/items?" + qs).json()["items"]]
+    assert ids("q=%23finance") == [a["id"]]
+    assert ids("q=%23finance&tag=finance") == [a["id"]]
+    assert ids("q=%23finance plumber") == [a["id"]]
+    assert ids("q=%23cooking plumber") == []  # typed tag AND word
+    assert ids("q=%23nosuchtag") == []
+    assert ids("tags=finance") == [a["id"]]  # hashtag filter alone
+
+
+def test_search_keeps_pinned_and_date_filters(client, cap, state):
+    a, b = cap("invoice one"), cap("invoice two")
+    client.patch(f"/api/v1/items/{a['id']}", json={"pinned": True})
+    state.repo.x("UPDATE items SET created_at='2020-01-01T00:00:00+00:00' WHERE id=?", b["id"])
+    assert [i["id"] for i in client.get("/api/v1/items?q=invoice&pinned=true").json()["items"]] == [a["id"]]
+    assert [i["id"] for i in client.get("/api/v1/items?q=invoice&date=today").json()["items"]] == [a["id"]]
+
+
+def test_typed_hashtag_preserves_selected_tag_filter(client, cap):
+    a = cap("work note #finance #health")
+    b = cap("travel note #finance #travel")
+    cap("other note #finance #cooking")
+    cap("unrelated entry #health")
+    from urllib.parse import urlencode
+
+    ids = lambda **p: sorted(i["id"] for i in client.get("/api/v1/items?" + urlencode(p, doseq=True)).json()["items"])
+    assert ids(q="#finance", tags=["health", "travel"], match="any") == sorted([a["id"], b["id"]])
+    assert ids(q="#finance", tags=["health", "travel"], match="all") == []
+    assert ids(q="#finance #health") == [a["id"]]
