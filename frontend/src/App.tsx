@@ -318,12 +318,36 @@ function Shell({ onLogout, onSignedOut }: { onLogout: () => void; onSignedOut: (
     </button>
   );
 
+  const [hint, setHint] = useState(false), hintBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!hint) return;
+    const away = (e: Event) => { if (!hintBox.current?.contains(e.target as Node)) setHint(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setHint(false); };
+    document.addEventListener("pointerdown", away); document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
+  }, [hint]);
   const searchBar = (
-    <div className="relative flex-1">
+    <div className="relative flex-1" ref={hintBox}>
       <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-mute" />
-      <input ref={search} className="input !pl-9 !pr-24" type="search" placeholder="Search by words or meaning" aria-label="Search" value={q}
+      <input ref={search} className="input !pl-9 !pr-28" type="search" placeholder="Search by words or meaning" aria-label="Search" value={q}
         onChange={(e) => { setQ(e.target.value); if (!isFeed) go("all"); }} />
-      {q.trim() && <span className="pill absolute right-3 top-1/2 -translate-y-1/2 text-accent">Hybrid</span>}
+      {q.trim() && <span className="pill absolute right-11 top-1/2 -translate-y-1/2 text-accent">Hybrid</span>}
+      <button type="button" aria-label="Search tips" aria-expanded={hint} title="Search tips" onClick={() => setHint(!hint)}
+        className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-mute hover:bg-sunk"><CircleHelp size={16} /></button>
+      {hint && (
+        <div role="dialog" aria-label="Search tips" className="card absolute -right-12 top-full z-30 mt-2 w-[min(22rem,calc(100vw-1rem))] p-3 text-sm sm:right-0">
+          <b className="block pb-1">Search tips</b>
+          <ul className="space-y-1 text-mute">
+            <li><code className="text-ink">"hay delivery"</code> exact phrase</li>
+            <li><code className="text-ink">invoice AND barn</code> both words (a space also means AND once you use quotes or operators)</li>
+            <li><code className="text-ink">hay OR straw</code> either one</li>
+            <li><code className="text-ink">invoice NOT paid</code> or <code className="text-ink">invoice -paid</code> leave out a word</li>
+            <li><code className="text-ink">#finance OR #barn</code>, <code className="text-ink">-#finance</code> tags work too</li>
+            <li><code className="text-ink">(hay OR straw) -#finance</code> parentheses group</li>
+          </ul>
+          <p className="pt-2 text-xs text-mute">AND, OR and NOT must be uppercase.</p>
+        </div>
+      )}
     </div>
   );
 

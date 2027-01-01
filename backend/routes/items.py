@@ -198,7 +198,8 @@ def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(defa
     q, phrase = search.extract_date_phrase(q)
     phrase = date or phrase
     tl = [t.strip().lower().lstrip("#") for raw in tags for t in raw.split(",") if t.strip()][:20]
-    typed = extract_hashtags(q)  # "#finance" in the search box is an exact tag filter, not a fuzzy word match
+    tree = search.parse_boolean(q)  # quotes / AND OR NOT / -x: hashtags are handled inside the expression
+    typed = [] if tree else extract_hashtags(q)  # "#finance" in the search box is an exact tag filter, not a fuzzy word match
     if typed:
         q = HASHTAG_RE.sub(" ", q)
     f = dict(tag=tag.lower().lstrip("#") if tag else None, tags=tl, match=match, no_tag=no_tag, pinned=pinned, done=done, archived=archived,
@@ -215,6 +216,9 @@ def list_items(q: str = "", tag: str | None = None, tags: list[str] = Query(defa
         if not rng:
             raise HTTPException(422, f"unknown date phrase '{phrase}'")
         f["start"], f["end"] = rng
+    if tree:
+        ids = search.boolean_search(state.repo, state.embedder, p.user_id, tree, f, limit, offset)
+        return {"items": state.repo.items_by_ids(p.user_id, ids)}
     if q.strip():
         ids = search.hybrid_search(state.repo, state.embedder, p.user_id, q, f, limit, offset, semantic=not typed, strict=True)
         return {"items": state.repo.items_by_ids(p.user_id, ids)}
