@@ -4,6 +4,8 @@ All notable changes to Elestash are listed here, newest first. The project versi
 
 ## Unreleased
 
+- **Fix: search showed notes that did not match**: searching a word or a hashtag put the matches first but still listed every other note below them, because the meaning (semantic) search accepted almost any note. Now a keyword match is a real filter: only notes containing the word are listed, ranked best first, and meaning search only re-orders them. Meaning-only results (no shared words) appear only when no note contains the word and the match is very close, so "travel paperwork" still finds a passport note but unrelated notes stay hidden. `#tag` in the search box is now an exact tag filter (any words beside it narrow it further), and a search with no match shows "Nothing matches that search." Date, pinned and tag filters still apply, and clearing the search brings back the full list.
+
 ## 0.6.4 - 2026-12-30
 
 - **Fix: image text lost on photos of a page on a dark background**: a light page photographed on a dark surface (for example a recipe card on a counter) lost the first characters of many lines, because Tesseract's global threshold was pulled down by the background. Elestash now detects such photos with a cheap check on a small grayscale copy and reads them with a local threshold in single-column mode; if that pass fails or finds nothing, the usual settings run within the same time limit. Other images, including screenshots, are read as before. The stored photo is never changed or cropped.

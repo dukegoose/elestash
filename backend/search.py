@@ -1,4 +1,5 @@
-"""Hybrid search: FTS5 (BM25) + local ONNX embeddings (cosine) fused with Reciprocal Rank Fusion."""
+"""Hybrid search: FTS5 (BM25) + local ONNX embeddings (cosine) fused with Reciprocal Rank Fusion.
+Keyword hits are the filter; meaning-only hits appear just when no keyword matches and the similarity is high."""
 import re
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -6,7 +7,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 
-SEMANTIC_MIN_SIM = 0.45  # shortcut: fixed cutoff tuned for bge-small; revisit if the model changes
+# Measured on bge-small: unrelated notes score 0.42-0.66 against any query, true meaning matches 0.70+.
+# shortcut: fixed cutoffs tuned for bge-small; revisit if the model changes.
+SEMANTIC_MIN_SIM = 0.45  # AI assistant retrieval keeps the broader set of related notes
+STRICT_SEMANTIC_MIN_SIM = 0.65
+SEMANTIC_TOP_MARGIN = 0.03  # a meaning-only hit must also be this close to the best match
 
 
 class Embedder:
@@ -50,12 +55,12 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[int]:
     return sorted(score, key=lambda i: -score[i])
 
 
-def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0) -> list[int]:
+def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, offset=0, semantic=True, strict=False) -> list[int]:
     lex = repo.fts_ids(uid, fts_match(q), filters) if fts_match(q) else []
     sem: list[int] = []
     q = q[:500]
     try:
-        ids, mat = repo.embedding_matrix(uid, filters)
+        ids, mat = repo.embedding_matrix(uid, filters) if semantic else ([], None)
         if ids:
             qv = embedder.embed_query(q)
             if mat.shape[1] != len(qv):
@@ -63,9 +68,12 @@ def hybrid_search(repo, embedder, uid: int, q: str, filters: dict, limit=50, off
         if ids:
             sims = mat @ qv
             order = np.argsort(-sims)[:50]
-            sem = [ids[i] for i in order if sims[i] >= SEMANTIC_MIN_SIM]
+            cut = max(STRICT_SEMANTIC_MIN_SIM, sims[order[0]] - SEMANTIC_TOP_MARGIN) if strict else SEMANTIC_MIN_SIM
+            sem = [ids[i] for i in order if sims[i] >= cut]
     except Exception:  # embedding model unavailable (offline first run): degrade to keyword-only
         sem = []
+    if strict and lex:  # a keyword match is a filter: meaning only re-ranks those notes, it never adds unrelated ones
+        sem = [i for i in sem if i in set(lex)]
     return rrf([lex, sem])[offset:offset + limit]
 
 
